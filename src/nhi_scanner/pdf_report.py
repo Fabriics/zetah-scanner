@@ -1,24 +1,30 @@
 """Executive PDF report for CISOs, rendered from a ``ZetahScanPayload``.
 
-Pure reportlab (no system libraries), standard PDF fonts, A4. Sections:
-cover, executive summary, risk overview, remediation plan, detailed
-findings, NHI inventory, methodology & coverage.
+Pure reportlab (no system libraries), A4, with the fonts in ``fonts/``. Sections: cover, executive summary, risk
+overview, remediation plan, detailed findings, NHI inventory, methodology & coverage.
+
+The look is the one of the Zetah portal. Red and orange mean severity and nothing else, always next to the word; the
+monospaced font marks what was read from the tenant (ids, permissions, evidence, commands); a dashed box marks what
+was not read, which is never the same as "nothing found".
 """
 
 from __future__ import annotations
 
 import functools
 import re
+import textwrap
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Optional
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_CENTER, TA_LEFT
+from reportlab.lib.enums import TA_RIGHT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import (
     BaseDocTemplate,
@@ -38,38 +44,51 @@ from reportlab.platypus import (
 
 from . import __version__, owasp
 from .engine import CRITICAL_CEILING, SCORE_PENALTIES
-from .models import EntityType, FindingCategory, NHIEntity, SectionStatus, SecurityFinding, Severity, ZetahScanPayload
+from .models import (
+    AccountableObjectType,
+    EntityType,
+    FindingCategory,
+    NHIEntity,
+    SectionStatus,
+    SecurityFinding,
+    Severity,
+    ZetahScanPayload,
+)
 from .readiness import agent_readiness
-from .commands import safe_remediation
-from .rules import RULES
-from .snapshot import CHAINS_NOT_SEARCHED
-from .vendors import Vendor, summary_line, vendor_view
+from .commands import _command_part, is_safe_live, safe_remediation
+from .rules import RULES, Rule, RuleConfig
+from .snapshot import partial_reads
+from .vendors import VENDOR_RULE, Vendor, summary_line, vendor_view
 
 # --------------------------------------------------------------------------- #
 # Design tokens
 # --------------------------------------------------------------------------- #
 
-NAVY = colors.HexColor("#0B1F3A")
-NAVY_2 = colors.HexColor("#163A63")
-INK = colors.HexColor("#101828")
-MUTED = colors.HexColor("#667085")
-LINE = colors.HexColor("#E4E7EC")
-PANEL = colors.HexColor("#F5F7FA")
-ACCENT = colors.HexColor("#7A5AF8")
-CODE_BG = colors.HexColor("#F2F4F7")
+INK = colors.HexColor("#0B1120")
+INK_2 = colors.HexColor("#2B3245")
+MUTED = colors.HexColor("#586174")
+LINE = colors.HexColor("#E5E8EF")
+LINE_STRONG = colors.HexColor("#CDD2DD")
+PANEL = colors.HexColor("#F6F7FA")
+SURFACE = colors.HexColor("#F9FAFC")
+ON_DARK = colors.HexColor("#C4CAD6")
+# The third layer of the mark, on light and on dark paper: the only blue in the report
+LAYER = colors.HexColor("#2563EB")
+LAYER_ON_DARK = colors.HexColor("#60A5FA")
 
 SEV_COLOR = {
     Severity.CRITICAL: colors.HexColor("#B42318"),
-    Severity.HIGH: colors.HexColor("#DC6803"),
+    Severity.HIGH: colors.HexColor("#C4320A"),
     Severity.MEDIUM: colors.HexColor("#B54708"),
-    Severity.LOW: colors.HexColor("#1570EF"),
+    Severity.LOW: colors.HexColor("#475467"),
 }
 SEV_TINT = {
     Severity.CRITICAL: colors.HexColor("#FEF3F2"),
-    Severity.HIGH: colors.HexColor("#FFF6ED"),
+    Severity.HIGH: colors.HexColor("#FFF4ED"),
     Severity.MEDIUM: colors.HexColor("#FFFAEB"),
-    Severity.LOW: colors.HexColor("#EFF8FF"),
+    Severity.LOW: colors.HexColor("#F2F4F7"),
 }
+SEV_LABEL = {sev: sev.value.capitalize() for sev in Severity}
 SEV_WEIGHT = {Severity.CRITICAL: 10, Severity.HIGH: 5, Severity.MEDIUM: 2, Severity.LOW: 1}
 # A large tenant has tens of thousands of findings: past these sizes the report shows the most important rows and
 # points to the JSON payload, which always holds every one. A PDF of 30,000 pages is read by nobody.
@@ -77,6 +96,8 @@ PLAN_ROWS = 300
 MAX_TEXT = 600  # characters of one value in a table cell; Entra caps names at 256
 MAX_PARAGRAPH = 4000  # characters of a full-width paragraph
 EVIDENCE_LINES = 40  # per finding
+EVIDENCE_TEXT = 2000  # characters of one line of evidence
+PERMISSION_ROWS = 12  # per app in the vendor table
 COMMAND_LINES = 60  # per finding
 DETAILED_FINDINGS = 60
 INVENTORY_ROWS = 1000
@@ -95,6 +116,14 @@ TYPE_LABEL = {
     EntityType.MANAGED_IDENTITY: "Managed identity",
     EntityType.AI_AGENT: "AI agent",
     EntityType.API_KEY: "API keys",
+}
+# inside a sentence
+TYPE_NOUN = {
+    EntityType.SERVICE_PRINCIPAL: "service principal",
+    EntityType.APP_REGISTRATION: "app registration",
+    EntityType.MANAGED_IDENTITY: "managed identity",
+    EntityType.AI_AGENT: "AI agent",
+    EntityType.API_KEY: "keys of an Azure AI account",
 }
 CATEGORY_LABEL = {
     FindingCategory.SECRET_HYGIENE: "Secret hygiene",
@@ -146,14 +175,27 @@ MARGIN = 18 * mm
 CONTENT_W = PAGE_W - 2 * MARGIN
 
 # --------------------------------------------------------------------------- #
-# Text helpers (standard PDF fonts are WinAnsi / cp1252)
+# Fonts and text helpers
 # --------------------------------------------------------------------------- #
+
+SANS, SEMI, BOLD, MONO = "Inter-Regular", "Inter-SemiBold", "Inter-Bold", "JetBrainsMono-Regular"
+_FONTS = Path(__file__).with_name("fonts")
+for _name in (SANS, SEMI, BOLD, MONO):
+    pdfmetrics.registerFont(TTFont(_name, str(_FONTS / f"{_name}.ttf")))
+for _name in (SEMI, BOLD, MONO):  # <b> changes nothing in a font that has one weight here
+    pdfmetrics.registerFontFamily(_name, normal=_name, bold=_name, italic=_name, boldItalic=_name)
+pdfmetrics.registerFontFamily(SANS, normal=SANS, bold=SEMI, italic=SANS, boldItalic=SEMI)
+CODE_CHARS = int((CONTENT_W - 8) / pdfmetrics.stringWidth("0", MONO, 6.8)) - 1  # of a command, on one line
+# What every font can draw: Latin letters and common punctuation. The rest becomes "?", control characters and
+# bidirectional marks included, so a name cannot reorder or hide the text around it.
+_DRAWABLE = frozenset.intersection(
+    *(frozenset(pdfmetrics.getFont(n).face.charToGlyph) for n in (SANS, SEMI, BOLD, MONO))) - {0xFFFF}
 
 _REPLACEMENTS = {"→": "->", "≥": ">=", "≤": "<=", "✓": "v", "✗": "x", "☁️": "", " ": " "}
 
 
-def _t(value: Any, limit: Optional[int] = None) -> str:
-    """Safe Paragraph text: XML-escaped, limited to what the PDF fonts can draw, and short enough to fit a page.
+def _plain(value: Any, limit: Optional[int] = None) -> str:
+    """Text limited to what the PDF fonts can draw, and short enough to fit a page.
 
     A table row taller than the page stops the whole report, and a saved payload can carry text of any length.
     """
@@ -163,17 +205,26 @@ def _t(value: Any, limit: Optional[int] = None) -> str:
         text = text[:limit] + f"… [{len(text) - limit} more characters in the JSON payload]"
     for src, dst in _REPLACEMENTS.items():
         text = text.replace(src, dst)
-    text = "".join(c if c in "\n\t" or _encodable(c) else "?" for c in text)
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return "".join(c if c in "\n\t" or ord(c) in _DRAWABLE else "?" for c in text)
 
 
-@functools.lru_cache(maxsize=4096)
-def _encodable(c: str) -> bool:
-    try:
-        c.encode("cp1252")
-        return True
-    except UnicodeEncodeError:
-        return False
+def _t(value: Any, limit: Optional[int] = None) -> str:
+    """``_plain`` text, escaped for a Paragraph."""
+    return _plain(value, limit).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _fit(value: Any, font: str, size: float, width: float) -> str:
+    """One line of ``_plain`` text for the canvas, cut where it would run past ``width``."""
+    text = " ".join(_plain(value).split())
+    if pdfmetrics.stringWidth(text, font, size) <= width:
+        return text
+    while text and pdfmetrics.stringWidth(text + "…", font, size) > width:
+        text = text[:-1]
+    return text.rstrip() + "…"
+
+
+def _plural(n: int, noun: str) -> str:
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def _hex(c: colors.Color) -> str:
@@ -186,13 +237,89 @@ def _date(d: Optional[datetime], with_time: bool = False) -> str:
     return d.strftime("%d %b %Y %H:%M UTC" if with_time else "%d %b %Y")
 
 
-def _owners_label(owners: list[str], limit: int = 3) -> str:
-    """Shortened owner list: reportlab cannot split a table row taller than a page."""
-    extra = len(owners) - limit
-    return ", ".join(owners[:limit]) + (f" and {extra} more" if extra > 0 else "")
+def _command_spans(lines: list[str]) -> list[tuple[int, int]]:
+    """First and last line, counted from 1, of each command drawn on several lines. A run too long for one page is left
+    out: only an edited payload has one, and it would stop the report."""
+    spans, start = [], None
+    for n, line in enumerate(lines, 1):
+        if start is None and line.endswith("\\"):
+            start = n
+        elif start is not None and not line.endswith("\\"):
+            spans.append((start, n))
+            start = None
+    return [(a, b) for a, b in spans if b - a < 45]
 
 
-def _access_lines(e: NHIEntity, now: datetime) -> list[str]:
+def _names(names: list[str], limit: int = 3) -> str:
+    """Shortened list of people: reportlab cannot split a table row taller than a page."""
+    extra = len(names) - limit
+    return ", ".join(names[:limit]) + (f" and {extra} more" if extra > 0 else "")
+
+
+def _name_lines(names: list[str], width: float, limit: int = 3) -> str:
+    """The same for a narrow cell, escaped: one name per line, and a long address breaks after its "@"."""
+    lines = []
+    for name in names[:limit]:
+        text = _t(name, 120)
+        if pdfmetrics.stringWidth(_plain(name), SANS, 7.8) > width:
+            text = text.replace("@", "@<br/>", 1)
+        lines.append(text)
+    return "<br/>".join(lines + ([f"and {len(names) - limit} more"] if len(names) > limit else []))
+
+
+def _rule_codes(findings: list[SecurityFinding], limit: int = 12) -> str:
+    codes = sorted({f.rule_id for f in findings})
+    return ", ".join(_t(c, 40) for c in codes[:limit]) + (f" and {len(codes) - limit} more" if len(codes) > limit else "")
+
+
+def _wrap_comment(line: str, width: int = 0) -> list[str]:
+    """A comment in lines that fit the page, each with its own "#". Copying from a PDF keeps the line breaks, so a
+    comment left to wrap by itself would continue as a command, and a name in the tenant could choose which one."""
+    width = width or CODE_CHARS
+    if len(line) <= width:
+        return [line]
+    held = line.lstrip("# ")
+    if is_safe_live(held):  # a command left for the reader to enable: whole again once one "#" is removed
+        return ["# " + x for x in _wrap_command(held, width - 2)]  # its own note keeps a "#" even then
+    return ["# " + x for x in textwrap.wrap(line.lstrip("#").strip(), width - 2, break_on_hyphens=False)] or ["#"]
+
+
+def _wrap_command(line: str, width: int = 0) -> list[str]:
+    """A checked command in lines that fit the page and still run as one: every break is a shell continuation."""
+    width = width or CODE_CHARS
+    if len(line) <= width:
+        return [line]
+    command = _command_part(line)
+    if command is None:  # not reached by a line that passed the check: shown, never runnable
+        return _wrap_comment(line, width)
+    comment, rest, out = line[len(command):], command.rstrip(), []
+    quote = ""  # the quote that is open where the next line starts
+    most = width - 3  # room for a closing quote and the backslash
+    while len(rest) > width:
+        space = rest.rfind(" ", 0, most + 1)
+        cut = space + 1 if space > most // 2 else most
+        head, rest = rest[:cut], rest[cut:]
+        for c in head:
+            quote = "" if c == quote else quote or (c if c in "'\"" else "")
+        # a backslash means nothing inside single quotes: they close before the break and open again after it
+        single = "'" if quote == "'" else ""
+        out.append(head + single + "\\")
+        if single:
+            rest, quote = single + rest, ""
+    return out + [rest] + (_wrap_comment(comment, width) if comment else [])
+
+
+def _command_lines(text: str) -> list[str]:
+    """The commands as the page draws them: checked again once the characters the fonts lack are replaced, because the
+    replacement can be another command."""
+    drawn = "\n".join(_plain(line, MAX_PARAGRAPH) for line in safe_remediation(text).split("\n"))
+    lines = safe_remediation(drawn).split("\n")
+    if len(lines) > COMMAND_LINES:
+        lines = lines[:COMMAND_LINES] + [f"# … {len(lines) - COMMAND_LINES} more lines in the JSON payload (--json)"]
+    return [x for line in lines for x in (_wrap_comment(line) if line.startswith("#") else _wrap_command(line))]
+
+
+def _access_lines(e: NHIEntity, now: datetime, azure_partial: bool = False) -> list[str]:
     """What the identity can do and with which keys, from its record (contract version 2)."""
     r = e.record
     if r is None:
@@ -211,7 +338,9 @@ def _access_lines(e: NHIEntity, now: datetime) -> list[str]:
                 parts.append(f"{label.split(' ')[0].capitalize()} not read")
             elif section.status is SectionStatus.READ and section.items:
                 parts.append(f"{len(section.items)} {label}")
-        parts = [" · ".join(parts) or "No permissions or roles"]
+        parts = [", ".join(parts) or "No Graph permissions or roles"]
+        if azure_partial and r.azure_roles.status is SectionStatus.READ:
+            parts[0] += ", Azure partly read"
     creds = r.credentials.items
     live = sorted(c.end for c in creds if c.end and c.end > now)
     if e.raw_metadata.get("servicePrincipalType") == "ManagedIdentity":
@@ -224,10 +353,28 @@ def _access_lines(e: NHIEntity, now: datetime) -> list[str]:
         parts.append(f"{len(creds)} credential(s), all expired")
     else:
         parts.append(f"{len(creds)} credential(s)" + (f", next expiry {_date(live[0])}" if live else ""))
-    federated = r.federated_credentials.items
-    if federated:
-        parts[-1] += f" · {len(federated)} federated"
+    federated = r.federated_credentials
+    if federated.status is SectionStatus.NOT_READ:
+        if "agent_identity_blueprint_id" in e.raw_metadata:  # it signs in through its blueprint
+            parts[-1] = "Blueprint credentials not read"
+        else:
+            parts[-1] = parts[-1].replace("No credentials", "No secrets or certificates") + ", federated credentials not read"
+    elif federated.items:
+        parts[-1] = (parts[-1] + ", " if creds or parts[-1] != "No credentials" else "") + f"{len(federated.items)} federated"
     return parts
+
+
+def _accountable(e: NHIEntity) -> tuple[list[str], list[str], list[str]]:
+    """Who can answer for an identity, owners and sponsors together: people who can, people whose account is disabled,
+    and owners that are not people (an application cannot sign). Without a record only the names are known."""
+    if e.record is None:
+        return list(e.owners), [], []
+    active, off, things = [], [], []
+    for o in {o.object_id: o for o in [*e.record.owners.items, *e.record.sponsors.items]}.values():
+        name = o.user_principal_name or o.display_name or o.object_id
+        (off if o.account_enabled is False else
+         things if o.object_type is AccountableObjectType.SERVICE_PRINCIPAL else active).append(name)
+    return (active, off, things) if active or off or things else (list(e.owners), [], [])
 
 
 def _humanize_key(key: str) -> str:
@@ -249,29 +396,41 @@ def _fmt_scalar(v: Any) -> str:
             return v
     if isinstance(v, str) and v in {"client_secret", "certificate"}:
         return v.replace("_", " ")
+    if isinstance(v, list):
+        return ", ".join(_fmt_scalar(x) for x in v) or "none"
     return str(v)
 
 
+def _fmt_time(v: Any) -> str:
+    """The time of a read, to the minute: a proof without its time proves less."""
+    if isinstance(v, str) and _ISO_TS.match(v):
+        try:
+            return _date(datetime.strptime(v, "%Y-%m-%dT%H:%M:%SZ"), with_time=True)
+        except ValueError:
+            return v
+    return "at an unknown time" if v is None else str(v)
+
+
 def _evidence_lines(evidence: dict[str, Any]) -> list[str]:
+    def text(value: str) -> str:
+        return _t(value, EVIDENCE_TEXT)
+
+    def nested(v: Any) -> str:  # reads inside an item, e.g. the proofs of a chain
+        if isinstance(v, list) and v and all(isinstance(d, dict) for d in v):
+            return "; ".join(", ".join(str(x) for x in d.values()) for d in v)
+        return _fmt_scalar(v)
+
     lines: list[str] = []
     for key, value in evidence.items():
-        label = f"<b>{_t(_humanize_key(key))}:</b>"
+        label = f"<font name='{SEMI}' color='{_hex(INK)}'>{_t(_humanize_key(key))}:</font>"
         if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
             lines.append(label)
-            for item in value:
-                pairs = "; ".join(
-                    f"{_t(_humanize_key(k))}: "
-                    + (_t("; ".join(", ".join(str(x) for x in d.values()) for d in v))  # nested reads, e.g. a chain's proofs
-                       if isinstance(v, list) and v and all(isinstance(d, dict) for d in v) else _t(_fmt_scalar(v)))
-                    for k, v in item.items())
-                lines.append(f"&nbsp;&nbsp;&nbsp;• {pairs}")
-        elif isinstance(value, list):
-            lines.append(f"{label} {_t(', '.join(_fmt_scalar(v) for v in value)) or '-'}")
+            lines += ["&nbsp;&nbsp;• " + text("; ".join(f"{_humanize_key(k)}: {nested(v)}" for k, v in item.items()))
+                      for item in value]
         elif isinstance(value, dict):
-            pairs = ", ".join(f"{_humanize_key(k)}={_fmt_scalar(v)}" for k, v in value.items())
-            lines.append(f"{label} {_t(pairs)}")
+            lines.append(f"{label} {text(', '.join(f'{_humanize_key(k)}={_fmt_scalar(v)}' for k, v in value.items()))}")
         else:
-            lines.append(f"{label} {_t(_fmt_scalar(value))}")
+            lines.append(f"{label} {text(_fmt_scalar(value))}")
     return lines
 
 
@@ -281,39 +440,37 @@ def _evidence_lines(evidence: dict[str, Any]) -> list[str]:
 
 
 def _styles() -> dict[str, ParagraphStyle]:
-    base = ParagraphStyle("base", fontName="Helvetica", fontSize=9.5, leading=13.5, textColor=INK)
-    s = {
+    base = ParagraphStyle("base", fontName=SANS, fontSize=9, leading=13.5, textColor=INK_2)
+
+    def style(name: str, **kw: Any) -> ParagraphStyle:
+        return ParagraphStyle(name, parent=base, **kw)
+
+    return {
         "body": base,
-        "lead": ParagraphStyle("lead", parent=base, spaceAfter=5),
-        "small": ParagraphStyle("small", parent=base, fontSize=8, leading=10.5, textColor=MUTED),
-        "tiny": ParagraphStyle("tiny", parent=base, fontSize=7, leading=9, textColor=MUTED),
-        "h1": ParagraphStyle("H1", parent=base, fontName="Helvetica-Bold", fontSize=20, leading=24,
-                             textColor=NAVY, spaceAfter=4),
-        "h1sub": ParagraphStyle("h1sub", parent=base, fontSize=10, leading=14, textColor=MUTED, spaceAfter=12),
-        "h2": ParagraphStyle("H2", parent=base, fontName="Helvetica-Bold", fontSize=12.5, leading=16,
-                             textColor=NAVY, spaceBefore=10, spaceAfter=6),
-        "h3": ParagraphStyle("h3", parent=base, fontName="Helvetica-Bold", fontSize=10.5, leading=14, textColor=INK),
-        "label": ParagraphStyle("label", parent=base, fontName="Helvetica-Bold", fontSize=7.5, leading=10,
-                                textColor=MUTED, spaceBefore=6, spaceAfter=2),
-        "cell": ParagraphStyle("cell", parent=base, fontSize=8, leading=10.5),
-        "cellb": ParagraphStyle("cellb", parent=base, fontName="Helvetica-Bold", fontSize=8, leading=10.5),
-        "cellhead": ParagraphStyle("cellhead", parent=base, fontName="Helvetica-Bold", fontSize=7.5, leading=10,
-                                   textColor=colors.white),
-        "code": ParagraphStyle("code", parent=base, fontName="Courier", fontSize=7.3, leading=9.6,
-                               textColor=INK, wordWrap="CJK"),
-        "codecomment": ParagraphStyle("codecomment", parent=base, fontName="Courier-Oblique", fontSize=7.3,
-                                      leading=9.6, textColor=MUTED, wordWrap="CJK"),
-        "evidence": ParagraphStyle("evidence", parent=base, fontSize=8, leading=11, wordWrap="CJK"),
-        "bullet": ParagraphStyle("bullet", parent=base, leftIndent=12, bulletIndent=0, spaceAfter=4),
-        "metric_value": ParagraphStyle("mv", parent=base, fontName="Helvetica-Bold", fontSize=17, leading=20,
-                                       textColor=NAVY),
-        "metric_label": ParagraphStyle("ml", parent=base, fontSize=7.5, leading=9.5, textColor=MUTED),
-        "tile_value": ParagraphStyle("tv", parent=base, fontName="Helvetica-Bold", fontSize=20, leading=23,
-                                     textColor=colors.white, alignment=TA_CENTER),
-        "tile_label": ParagraphStyle("tl", parent=base, fontName="Helvetica-Bold", fontSize=7.5, leading=9.5,
-                                     textColor=colors.white, alignment=TA_CENTER),
+        "lead": style("lead", spaceAfter=5),
+        "small": style("small", fontSize=7.8, leading=11, textColor=MUTED),
+        "tiny": style("tiny", fontSize=7, leading=9.5, textColor=MUTED),
+        "h1": style("H1", fontName=BOLD, fontSize=21, leading=26, textColor=INK, spaceAfter=3),
+        "h1sub": style("h1sub", fontSize=9.5, leading=14, textColor=MUTED, spaceAfter=12),
+        "h2": style("H2", fontName=BOLD, fontSize=12, leading=16, textColor=INK, spaceBefore=12, spaceAfter=6),
+        "h3": style("h3", fontName=SEMI, fontSize=10.5, leading=14, textColor=INK),
+        "label": style("label", fontName=SEMI, fontSize=7, leading=10, textColor=MUTED, spaceBefore=8, spaceAfter=2),
+        "cell": style("cell", fontSize=7.8, leading=10.8),
+        "cellb": style("cellb", fontName=SEMI, fontSize=7.8, leading=10.8, textColor=INK),
+        "cellhead": style("cellhead", fontName=SEMI, fontSize=6.6, leading=9, textColor=MUTED),
+        "mono": style("mono", fontName=MONO, fontSize=7, leading=9.8, textColor=MUTED, wordWrap="CJK"),
+        "monoright": style("monoright", fontName=MONO, fontSize=7, leading=9.5, textColor=MUTED, alignment=TA_RIGHT),
+        "codes": style("codes", fontName=MONO, fontSize=7, leading=9.8, textColor=MUTED),
+        "code": style("code", fontName=MONO, fontSize=6.8, leading=9.6, textColor=INK, wordWrap="CJK"),
+        "codecomment": style("codecomment", fontName=MONO, fontSize=6.8, leading=9.6, textColor=MUTED, wordWrap="CJK"),
+        "evidence": style("evidence", fontName=MONO, fontSize=7, leading=10, textColor=MUTED, wordWrap="CJK"),
+        "evidencehead": style("evidencehead", fontName=MONO, fontSize=7, leading=10, textColor=MUTED, keepWithNext=1),
+        "bullet": style("bullet", leftIndent=12, bulletIndent=0, spaceAfter=4),
+        "advice": style("advice", fontSize=8, leading=11, spaceAfter=3),
+        "metric_value": style("mv", fontName=BOLD, fontSize=17, leading=21, textColor=INK),
+        "metric_label": style("ml", fontSize=7.5, leading=10, textColor=MUTED),
+        "headline": style("headline", fontName=BOLD, fontSize=30, leading=36, textColor=colors.white),
     }
-    return s
 
 
 # --------------------------------------------------------------------------- #
@@ -321,112 +478,152 @@ def _styles() -> dict[str, ParagraphStyle]:
 # --------------------------------------------------------------------------- #
 
 
-def score_band(score: int) -> tuple[str, colors.Color]:
-    if score >= 80:
-        return "Good", colors.HexColor("#079455")
-    if score >= 50:
-        return "Needs attention", colors.HexColor("#DC6803")
-    return "At risk", colors.HexColor("#B42318")
+def score_band(score: int) -> str:
+    return "Good" if score >= 80 else "Needs attention" if score >= 50 else "At risk"
 
 
-class ScoreGauge(Flowable):
-    """Ring gauge with the hygiene score in the middle."""
+def draw_mark(c: rl_canvas.Canvas, x: float, y: float, size: float, dark: bool = False) -> None:
+    """The five layers of the Zetah mark; ``x`` and ``y`` are its bottom left corner."""
+    u = size / 64
+    for i, (left, top, width) in enumerate(((8, 4, 48), (32, 16, 24), (20, 28, 24), (8, 40, 24), (8, 52, 48))):
+        accent, plain = (LAYER_ON_DARK, colors.white) if dark else (LAYER, INK)
+        c.setFillColor(accent if i == 2 else plain)
+        c.rect(x + left * u, y + (64 - top - 8) * u, width * u, 8 * u, stroke=0, fill=1)
 
-    def __init__(self, score: int, size: float = 42 * mm, dark: bool = False):
+
+# The wordmark in outlines (Inter SemiBold), in the 202 x 64 box of the lockup: kerning included, no font needed
+_WORDMARK = (
+    "M 80.09 48 V 44.43 L 93.51 25.1 Q 94.29 24 95.16 22.91 Q 96.03 21.81 96.93 20.71 Q 95.38 20.78 93.83 20.8 Q "
+    "92.27 20.82 90.7 20.82 H 80 V 15.99 H 103.63 V 19.6 L 90.44 38.59 Q 89.6 39.75 88.68 40.93 Q 87.76 42.11 "
+    "86.79 43.27 Q 88.4 43.21 90.01 43.19 Q 91.62 43.17 93.23 43.17 H 103.74 V 48 Z M 118.91 48.49 Q 115.28 48.49 "
+    "112.67 46.97 Q 110.06 45.44 108.65 42.67 Q 107.24 39.9 107.24 36.14 Q 107.24 32.45 108.63 29.64 Q 110.01 "
+    "26.84 112.56 25.26 Q 115.11 23.68 118.54 23.68 Q 121.47 23.68 123.97 24.96 Q 126.47 26.24 128 28.91 Q 129.52 "
+    "31.59 129.52 35.8 V 37.56 H 112.81 Q 112.91 40.76 114.6 42.44 Q 116.29 44.11 118.97 44.11 Q 120.82 44.11 "
+    "122.14 43.32 Q 123.46 42.52 124.02 41 L 129.16 42.05 Q 128.3 44.95 125.6 46.72 Q 122.91 48.49 118.91 48.49 Z "
+    "M 112.83 33.76 H 124.09 Q 123.83 31.18 122.44 29.62 Q 121.06 28.06 118.57 28.06 Q 116.01 28.06 114.52 29.71 "
+    "Q 113.02 31.35 112.83 33.76 Z M 144.54 23.98 V 28.36 H 139.9 V 41.23 Q 139.9 42.54 140.45 43.16 Q 141 43.77 "
+    "142.28 43.77 Q 142.67 43.77 143.29 43.67 Q 143.92 43.57 144.33 43.49 L 145.21 47.81 Q 144.28 48.09 143.32 "
+    "48.2 Q 142.35 48.32 141.47 48.32 Q 138.01 48.32 136.16 46.6 Q 134.31 44.88 134.31 41.71 V 28.36 H 130.9 V "
+    "23.98 H 134.31 V 18.27 H 139.9 V 23.98 Z M 155 48.49 Q 152.73 48.49 150.9 47.67 Q 149.07 46.84 148.02 45.23 "
+    "Q 146.97 43.62 146.97 41.25 Q 146.97 38.55 148.29 37.05 Q 149.61 35.56 151.71 34.88 Q 153.8 34.21 156.12 "
+    "33.97 Q 159.26 33.63 160.65 33.34 Q 162.05 33.05 162.05 31.8 V 31.69 Q 162.05 29.93 160.98 28.95 Q 159.9 "
+    "27.98 157.86 27.98 Q 155.76 27.98 154.51 28.9 Q 153.26 29.82 152.83 31.01 L 147.66 29.95 Q 148.71 26.77 "
+    "151.47 25.23 Q 154.23 23.68 157.84 23.68 Q 159.54 23.68 161.27 24.08 Q 163 24.47 164.44 25.41 Q 165.88 26.34 "
+    "166.76 27.94 Q 167.64 29.54 167.64 31.95 V 48 H 162.29 V 44.69 H 162.07 Q 161.28 46.24 159.54 47.37 Q 157.8 "
+    "48.49 155 48.49 Z M 156.44 44.35 Q 159.02 44.35 160.56 42.87 Q 162.09 41.38 162.09 39.38 V 36.55 Q 161.71 "
+    "36.85 160.72 37.08 Q 159.73 37.3 158.62 37.46 Q 157.52 37.62 156.79 37.73 Q 154.9 37.99 153.64 38.76 Q "
+    "152.38 39.54 152.38 41.19 Q 152.38 42.74 153.52 43.54 Q 154.66 44.35 156.44 44.35 Z M 178.27 33.93 V 48 H "
+    "172.69 V 15.99 H 178.19 V 28.43 Q 180.38 23.68 185.47 23.68 Q 189.19 23.68 191.44 26.04 Q 193.7 28.41 193.7 "
+    "32.72 V 48 H 188.09 V 33.58 Q 188.09 31.18 186.85 29.8 Q 185.6 28.43 183.41 28.43 Q 181.17 28.43 179.72 "
+    "29.87 Q 178.27 31.31 178.27 33.93 Z "
+)
+
+
+def draw_lockup(c: rl_canvas.Canvas, x: float, y: float, height: float, dark: bool = False) -> None:
+    draw_mark(c, x, y, height, dark)
+    u = height / 64
+    path = c.beginPath()
+    at = start = (0.0, 0.0)
+    for op, args in re.findall(r"([MLHVQZ])([^MLHVQZ]*)", _WORDMARK):
+        n = [float(v) for v in args.split()]
+        if op == "Z":
+            path.close()
+            at = start
+            continue
+        if op == "Q":  # quadratic curves, written as the cubic ones a PDF has
+            for cx, cy, ex, ey in zip(n[0::4], n[1::4], n[2::4], n[3::4], strict=True):
+                one = (at[0] + 2 / 3 * (cx - at[0]), at[1] + 2 / 3 * (cy - at[1]))
+                two = (ex + 2 / 3 * (cx - ex), ey + 2 / 3 * (cy - ey))
+                path.curveTo(*(v for px, py in (one, two, (ex, ey)) for v in (x + px * u, y + (64 - py) * u)))
+                at = (ex, ey)
+            continue
+        if op in "ML":
+            points = list(zip(n[0::2], n[1::2], strict=True))
+        else:
+            points = [(v, at[1]) if op == "H" else (at[0], v) for v in n]
+        for point in points:
+            (path.moveTo if op == "M" else path.lineTo)(x + point[0] * u, y + (64 - point[1]) * u)
+            at = point
+            start = point if op == "M" else start
+    c.setFillColor(colors.white if dark else INK)
+    c.drawPath(path, stroke=0, fill=1)
+
+
+class SeverityChip(Flowable):
+    """Severity as four rising bars, as many filled as the level, plus the word: never the colour alone."""
+
+    HEIGHT = 13.0
+
+    def __init__(self, sev: Severity):
         super().__init__()
-        self.score, self.size, self.dark = score, size, dark
-        self.width = self.height = size
+        self.sev = sev
+        self.width = 24 + pdfmetrics.stringWidth(SEV_LABEL[sev], SEMI, 7)
+        self.height = self.HEIGHT
 
     def draw(self) -> None:
-        c = self.canv
-        label, color = score_band(self.score)
-        r = self.size / 2
-        stroke = self.size * 0.09
-        inset = stroke / 2 + 1
-        c.setLineCap(1)
-        c.setLineWidth(stroke)
-        c.setStrokeColor(colors.HexColor("#2B4A73") if self.dark else LINE)
-        c.circle(r, r, r - inset, stroke=1, fill=0)
-        if self.score > 0:
-            c.setStrokeColor(color)
-            extent = -359.9 * self.score / 100
-            c.arc(inset, inset, self.size - inset, self.size - inset, startAng=90, extent=extent)
-        text = colors.white if self.dark else NAVY
-        c.setFillColor(text)
-        c.setFont("Helvetica-Bold", self.size * 0.30)
-        c.drawCentredString(r, r - self.size * 0.04, str(self.score))
-        c.setFont("Helvetica", self.size * 0.062)
-        c.setFillColor(colors.HexColor("#C7D2E0") if self.dark else MUTED)
-        c.drawCentredString(r, r - self.size * 0.16, "SCORE / 100")
+        c, color, tint = self.canv, SEV_COLOR[self.sev], SEV_TINT[self.sev]
+        c.saveState()
+        c.setLineWidth(0.5)
+        c.setStrokeColor(colors.linearlyInterpolatedColor(tint, color, 0, 1, 0.22))
+        c.setFillColor(tint)
+        c.roundRect(0, 0, self.width, self.height, 3, stroke=1, fill=1)
+        level = 4 - list(Severity).index(self.sev)
+        for i in range(4):
+            c.setFillColor(color if i < level else colors.linearlyInterpolatedColor(tint, color, 0, 1, 0.25))
+            c.rect(5 + i * 3.1, 3.2, 2, 2.6 + i * 1.4, stroke=0, fill=1)
         c.setFillColor(color)
-        c.setFont("Helvetica-Bold", self.size * 0.085)
-        c.drawCentredString(r, r + self.size * 0.20, label.upper())
+        c.setFont(SEMI, 7)
+        c.drawString(19.5, 4, SEV_LABEL[self.sev])
+        c.restoreState()
 
 
-class StackedBars(Flowable):
-    """Horizontal bars, one per row, each split into severity segments."""
+class ScoreScale(Flowable):
+    """The hygiene score as a number, a word and its place on the 0-100 scale, with the two band limits marked."""
 
-    def __init__(self, rows: list[tuple[str, dict[Severity, int]]], width: float, bar_h: float = 5.2 * mm):
+    def __init__(self, score: int, width: float):
         super().__init__()
-        self.rows, self.width, self.bar_h = rows, width, bar_h
-        self.label_w = 58 * mm
-        self.row_gap = 3.2 * mm
-        self.height = len(rows) * (bar_h + self.row_gap) + 9 * mm
+        self.score, self.width, self.height = score, width, 82
 
     def draw(self) -> None:
         c = self.canv
-        total_max = max([sum(v.values()) for _, v in self.rows] + [1])
-        plot_w = self.width - self.label_w - 12 * mm
-        y = self.height - self.bar_h - 1 * mm
-        for label, counts in self.rows:
-            c.setFont("Helvetica", 8)
-            c.setFillColor(INK)
-            c.drawString(0, y + self.bar_h / 2 - 3, label)
-            x = self.label_w
-            c.setFillColor(PANEL)
-            c.rect(x, y, plot_w, self.bar_h, stroke=0, fill=1)
-            total = 0
-            for sev in Severity:
-                n = counts.get(sev, 0)
-                if not n:
-                    continue
-                w = plot_w * n / total_max
-                c.setFillColor(SEV_COLOR[sev])
-                c.rect(x, y, w, self.bar_h, stroke=0, fill=1)
-                if w > 9:
-                    c.setFillColor(colors.white)
-                    c.setFont("Helvetica-Bold", 7)
-                    c.drawCentredString(x + w / 2, y + self.bar_h / 2 - 2.5, str(n))
-                x += w
-                total += n
-            c.setFillColor(INK)
-            c.setFont("Helvetica-Bold", 8)
-            c.drawString(x + 2 * mm, y + self.bar_h / 2 - 3, str(total))
-            y -= self.bar_h + self.row_gap
-        # legend
-        x = self.label_w
-        for sev in Severity:
-            c.setFillColor(SEV_COLOR[sev])
-            c.rect(x, 1 * mm, 3 * mm, 3 * mm, stroke=0, fill=1)
+        c.setFillColor(MUTED)
+        c.setFont(SEMI, 7)
+        c.drawString(0, 74, "HYGIENE SCORE")
+        c.setFillColor(INK)
+        c.setFont(BOLD, 38)
+        number = str(self.score)
+        c.drawString(0, 40, number)
+        x = pdfmetrics.stringWidth(number, BOLD, 38) + 4
+        c.setFillColor(MUTED)
+        c.setFont(SANS, 9)
+        c.drawString(x, 40, "/ 100")
+        c.setFillColor(INK)
+        c.setFont(SEMI, 9)
+        c.drawString(0, 25, score_band(self.score))
+        c.setFillColor(LINE)
+        c.rect(0, 12, self.width, 4, stroke=0, fill=1)
+        c.setFillColor(INK)
+        c.rect(0, 12, self.width * self.score / 100, 4, stroke=0, fill=1)
+        c.setFont(SANS, 6.5)
+        for limit in (0, 50, 80, 100):
+            at = self.width * limit / 100
             c.setFillColor(MUTED)
-            c.setFont("Helvetica", 7)
-            c.drawString(x + 4.2 * mm, 1.6 * mm, sev.value.capitalize())
-            x += 22 * mm
+            (c.drawString if limit == 0 else c.drawRightString if limit == 100 else c.drawCentredString)(
+                at, 2, str(limit))
+            if 0 < limit < 100:
+                c.setFillColor(colors.white)
+                c.rect(at - 0.5, 12, 1, 4, stroke=0, fill=1)
 
 
 class SectionRule(Flowable):
-    def __init__(self, width: float, color: colors.Color = ACCENT, thickness: float = 2):
+    def __init__(self, width: float):
         super().__init__()
-        self.width, self.color, self.thickness = width, color, thickness
-        self.height = thickness + 2
+        self.width, self.height = width, 3
 
     def draw(self) -> None:
-        self.canv.setStrokeColor(self.color)
-        self.canv.setLineWidth(self.thickness)
-        self.canv.line(0, 1, 28 * mm, 1)
         self.canv.setStrokeColor(LINE)
-        self.canv.setLineWidth(0.6)
-        self.canv.line(28 * mm, 1, self.width, 1)
+        self.canv.setLineWidth(0.75)
+        self.canv.line(0, 1, self.width, 1)
 
 
 # --------------------------------------------------------------------------- #
@@ -493,6 +690,10 @@ class _Report:
         self.permissions_known = "NHI-PERM-001" in self.md.rules_evaluated
         self.consents_known = "NHI-AGENT-006" in self.md.rules_evaluated
         self.roles_known = "NHI-PERM-003" in self.md.rules_evaluated
+        self.partial = partial_reads(self.md.collection_warnings)
+        # the threshold of the scan when a dormancy finding carries it, never below the default
+        used = [f.evidence.get("threshold_days") for f in payload.findings if f.rule_id.startswith("NHI-DORM")]
+        self.dormant_days = max([RuleConfig().dormant_days, *(d for d in used if type(d) is int)])
 
     # ---- small builders -------------------------------------------------- #
 
@@ -502,40 +703,47 @@ class _Report:
     def h1(self, title: str, subtitle: str) -> list[Flowable]:
         return [self.para(_t(title), "h1"), SectionRule(CONTENT_W), Spacer(1, 4), self.para(subtitle, "h1sub")]
 
-    def badge(self, sev: Severity, width: float = 17 * mm) -> Table:
-        t = Table([[Paragraph(f'<font color="white"><b>{sev.value}</b></font>',
-                              ParagraphStyle("b", fontName="Helvetica-Bold", fontSize=6.8, leading=8,
-                                             alignment=TA_CENTER))]],
-                  colWidths=[width], rowHeights=[4.6 * mm])
+    def data_table(self, header: list[str], rows: list[list[Any]], widths: list[float],
+                   extra_style: Iterable[tuple] = ()) -> LongTable:
+        data = [[self.para(_t(h.upper()), "cellhead") for h in header]] + rows
+        t = LongTable(data, colWidths=widths, repeatRows=1)
         t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), SEV_COLOR[sev]),
+            ("BACKGROUND", (0, 0), (-1, 0), SURFACE),
+            ("LINEABOVE", (0, 0), (-1, 0), 0.75, LINE), ("LINEBELOW", (0, 0), (-1, -1), 0.75, LINE),
             ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 1), ("RIGHTPADDING", (0, 0), (-1, -1), 1),
-            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-        ]))
+            ("TOPPADDING", (0, 0), (-1, -1), 4.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+            ("LEFTPADDING", (0, 0), (-1, -1), 6), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
+            *extra_style]))
         return t
 
-    def data_table(self, header: list[str], rows: list[list[Any]], widths: list[float],
-                   zebra: bool = True, extra_style: Iterable[tuple] = ()) -> LongTable:
-        data = [[self.para(_t(h), "cellhead") for h in header]] + rows
-        t = LongTable(data, colWidths=widths, repeatRows=1)
-        style = [
-            ("BACKGROUND", (0, 0), (-1, 0), NAVY),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LINEBELOW", (0, 1), (-1, -1), 0.4, LINE),
-            ("TOPPADDING", (0, 0), (-1, -1), 4), ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
-            ("LEFTPADDING", (0, 0), (-1, -1), 5), ("RIGHTPADDING", (0, 0), (-1, -1), 5),
-        ]
-        if zebra:
-            style.append(("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PANEL]))
-        t.setStyle(TableStyle(style + list(extra_style)))
+    def cards(self, cells: list[list[Any]], columns: int = 4) -> Table:
+        """A grid of facts between hairlines."""
+        rows = [cells[i:i + columns] for i in range(0, len(cells), columns)]
+        t = Table(rows, colWidths=[CONTENT_W / columns] * columns)
+        t.setStyle(TableStyle([
+            ("BOX", (0, 0), (-1, -1), 0.75, LINE), ("INNERGRID", (0, 0), (-1, -1), 0.75, LINE),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("TOPPADDING", (0, 0), (-1, -1), 8), ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 6)]))
         return t
+
+    def not_read(self, text: str) -> Table:
+        """The dashed box that only ever means "not read"."""
+        return Table([[self.para(text, "cell")]], colWidths=[CONTENT_W], style=TableStyle([
+            ("BOX", (0, 0), (-1, -1), 0.75, LINE_STRONG, 0, (3, 2)),
+            ("LEFTPADDING", (0, 0), (-1, -1), 10), ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+            ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 7)]))
+
+    def missing_reads(self) -> list[str]:
+        return [n for n, ok in (("Graph permissions", self.permissions_known),
+                                ("delegated consents", self.consents_known), ("directory roles", self.roles_known),
+                                ("sign-in activity", self.signins_known), ("Azure RBAC", self.azure_known)) if not ok]
 
     def worst(self, findings: list[SecurityFinding]) -> Optional[Severity]:
         return max((f.severity for f in findings), key=lambda s: s.rank, default=None)
 
     def entity_label(self, e: NHIEntity) -> str:
-        return f"{_t(e.display_name)}<br/><font size=6.5 color='{_hex(MUTED)}'>{TYPE_LABEL[e.entity_type]}</font>"
+        return f"{_t(e.display_name)}<br/><font size=7 color='{_hex(MUTED)}'>{TYPE_LABEL[e.entity_type]}</font>"
 
     # ---- page decoration ------------------------------------------------- #
 
@@ -544,138 +752,127 @@ class _Report:
             return
         c.saveState()
         c.setStrokeColor(LINE)
-        c.setLineWidth(0.5)
-        c.line(MARGIN, PAGE_H - 12 * mm, PAGE_W - MARGIN, PAGE_H - 12 * mm)
+        c.setLineWidth(0.75)
+        c.line(MARGIN, PAGE_H - 13 * mm, PAGE_W - MARGIN, PAGE_H - 13 * mm)
         c.line(MARGIN, 12 * mm, PAGE_W - MARGIN, 12 * mm)
-        c.setFont("Helvetica-Bold", 7.5)
-        c.setFillColor(NAVY)
-        c.drawString(MARGIN, PAGE_H - 10 * mm, "ZETAH")
-        c.setFont("Helvetica", 7.5)
+        draw_mark(c, MARGIN - 1.5, PAGE_H - 11.4 * mm, 12)
         c.setFillColor(MUTED)
-        c.drawString(MARGIN + 11.5 * mm, PAGE_H - 10 * mm, "Non-Human Identity Security Assessment")
-        c.drawRightString(PAGE_W - MARGIN, PAGE_H - 10 * mm, _t(self.org)[:70].replace("&amp;", "&"))
-        c.setFillColor(SEV_COLOR[Severity.CRITICAL])
-        c.setFont("Helvetica-Bold", 7)
-        c.drawString(MARGIN, 8 * mm, "CONFIDENTIAL")
-        c.setFillColor(MUTED)
-        c.setFont("Helvetica", 7)
-        c.drawCentredString(PAGE_W / 2, 8 * mm, f"Scan {str(self.md.scan_id)[:8]} · {_date(self.md.scan_timestamp)}")
+        c.setFont(SANS, 7.5)
+        c.drawString(MARGIN + 15, PAGE_H - 10.4 * mm, "Non-Human Identity Security Assessment")
+        c.drawRightString(PAGE_W - MARGIN, PAGE_H - 10.4 * mm, _fit(self.org, SANS, 7.5, CONTENT_W / 2))
+        c.setFont(SEMI, 7)
+        c.drawString(MARGIN, 8 * mm, "Confidential")
+        c.setFont(MONO, 6.6)
+        c.drawCentredString(PAGE_W / 2, 8 * mm, f"scan {str(self.md.scan_id)[:8]}, {_date(self.md.scan_timestamp)}")
+        c.setFont(SANS, 7)
         c.drawRightString(PAGE_W - MARGIN, 8 * mm, f"Page {page} of {total}")
         c.restoreState()
 
+    def headline(self) -> str:
+        """The cover as one sentence: what the reader has to do first. Counted from the findings, never judged."""
+        n = self.md.summary_counts.by_severity
+        if n.critical:
+            return f"{_plural(n.critical, 'critical finding')} {'needs' if n.critical == 1 else 'need'} action now."
+        if n.high:
+            return f"No critical finding, {n.high} high to fix within 30 days."
+        if n.medium or n.low:
+            return f"No critical or high finding, {n.medium + n.low} smaller to schedule."
+        return "No finding in the checks that ran."
+
     def draw_cover(self, c: rl_canvas.Canvas, _doc: Any) -> None:
+        md, sc = self.md, self.md.summary_counts
+        band_h = PAGE_H * 0.60
         c.saveState()
-        band_h = PAGE_H * 0.58
-        c.setFillColor(NAVY)
+        c.setFillColor(INK)
         c.rect(0, PAGE_H - band_h, PAGE_W, band_h, stroke=0, fill=1)
-        c.setFillColor(ACCENT)
-        c.rect(0, PAGE_H - band_h - 1.6 * mm, PAGE_W, 1.6 * mm, stroke=0, fill=1)
+        # the ink of the mark, not its empty margin, lines up with the text
+        draw_lockup(c, MARGIN - 4, PAGE_H - 30 * mm, 32, dark=True)
+        c.setFillColor(ON_DARK)
+        c.setFont(SEMI, 8)
+        c.drawRightString(PAGE_W - MARGIN, PAGE_H - 25.5 * mm, "Confidential")
+
+        c.drawString(MARGIN, PAGE_H - 66 * mm, "NON-HUMAN IDENTITY SECURITY ASSESSMENT")
+        title = self.para(self.headline(), "headline")
+        _, h = title.wrapOn(c, CONTENT_W * 0.86, 120 * mm)
+        top = PAGE_H - 71 * mm
+        title.drawOn(c, MARGIN, top - h)
+        c.setFillColor(ON_DARK)
+        c.setFont(SANS, 10)
+        c.drawString(MARGIN, top - h - 20, "Microsoft Entra ID and Azure: service principals, app registrations, managed "
+                                           "identities and AI agents.")
+        if self.missing_reads() or md.collection_warnings:
+            c.drawString(MARGIN, top - h - 35, "Some reads are missing or partial: see Methodology & coverage.")
 
         c.setFillColor(colors.white)
-        c.setFont("Helvetica-Bold", 13)
-        c.drawString(MARGIN, PAGE_H - 22 * mm, "ZETAH")
-        c.setFont("Helvetica", 8)
-        c.setFillColor(colors.HexColor("#C7D2E0"))
-        c.drawString(MARGIN + 17 * mm, PAGE_H - 22 * mm, "scanner")
-        c.setFillColor(SEV_COLOR[Severity.CRITICAL])
-        c.roundRect(PAGE_W - MARGIN - 30 * mm, PAGE_H - 24 * mm, 30 * mm, 6.5 * mm, 1.5 * mm, stroke=0, fill=1)
+        c.setFont(SEMI, 15)
+        c.drawString(MARGIN, PAGE_H - band_h + 21 * mm, _fit(self.org, SEMI, 15, CONTENT_W * 0.68))
+        c.setFillColor(ON_DARK)
+        c.setFont(MONO, 7.5)
+        c.drawString(MARGIN, PAGE_H - band_h + 14 * mm, _fit(f"tenant {md.tenant_id}", MONO, 7.5, CONTENT_W * 0.68))
+        # the word stays white: the severity red is unreadable on ink
+        c.setFont(SANS, 8)
+        c.drawRightString(PAGE_W - MARGIN, PAGE_H - band_h + 14 * mm, f"Hygiene score: {score_band(md.hygiene_score)}")
+        c.setFont(SANS, 10)
+        c.drawRightString(PAGE_W - MARGIN, PAGE_H - band_h + 21 * mm, "/ 100")
+        x = PAGE_W - MARGIN - pdfmetrics.stringWidth("/ 100", SANS, 10) - 4
         c.setFillColor(colors.white)
-        c.setFont("Helvetica-Bold", 7.5)
-        c.drawCentredString(PAGE_W - MARGIN - 15 * mm, PAGE_H - 21.8 * mm, "CONFIDENTIAL")
+        c.setFont(BOLD, 34)
+        c.drawRightString(x, PAGE_H - band_h + 21 * mm, str(md.hygiene_score))
 
-        c.setFont("Helvetica", 10)
-        c.setFillColor(colors.HexColor("#A9B8CC"))
-        c.drawString(MARGIN, PAGE_H - 70 * mm, "SECURITY ASSESSMENT REPORT")
-        c.setFillColor(colors.white)
-        c.setFont("Helvetica-Bold", 28)
-        c.drawString(MARGIN, PAGE_H - 84 * mm, "Non-Human Identity")
-        c.drawString(MARGIN, PAGE_H - 96 * mm, "Security Assessment")
-        c.setFont("Helvetica", 11)
-        c.setFillColor(colors.HexColor("#C7D2E0"))
-        c.drawString(MARGIN, PAGE_H - 106 * mm, "Microsoft Entra ID & Azure · service principals, app registrations,")
-        c.drawString(MARGIN, PAGE_H - 112 * mm, "managed identities and AI agents")
-
-        c.setFont("Helvetica-Bold", 15)
-        c.setFillColor(colors.white)
-        org = _t(self.org).replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
-        c.drawString(MARGIN, PAGE_H - 130 * mm, org[:48])
-        c.setFont("Helvetica", 8.5)
-        c.setFillColor(colors.HexColor("#A9B8CC"))
-        c.drawString(MARGIN, PAGE_H - 136 * mm, f"Tenant ID {self.md.tenant_id}")
-
-        gauge = ScoreGauge(self.md.hygiene_score, size=50 * mm, dark=True)
-        gauge.canv = c
-        c.saveState()
-        c.translate(PAGE_W - MARGIN - 50 * mm, PAGE_H - 140 * mm)
-        gauge.draw()
-        c.restoreState()
-
-        # details block on white
-        y = PAGE_H - band_h - 18 * mm
-        sc = self.md.summary_counts
-        rows = [
-            ("Scan date", _date(self.md.scan_timestamp, with_time=True)),
-            ("Report generated", _date(self.generated, with_time=True)),
-            ("Scope", f"{sc.total_entities} non-human identities · {sc.total_findings} findings"),
-            ("Scan ID", str(self.md.scan_id)),
-            ("Scanner", f"zetah-scanner {self.md.scanner_version} (read-only)"),
-        ]
-        for label, value in rows:
-            c.setFont("Helvetica-Bold", 8)
+        # severity counts, then the facts of the scan
+        tile_w, y = CONTENT_W / 4, PAGE_H - band_h - 34 * mm
+        c.setLineWidth(0.75)
+        for i, sev in enumerate(Severity):
+            x = MARGIN + i * tile_w
+            c.setStrokeColor(LINE)
+            c.rect(x, y, tile_w, 22 * mm, stroke=1, fill=0)
+            c.setFillColor(INK)
+            c.setFont(BOLD, 22)
+            c.drawString(x + 10, y + 11.5 * mm, str(getattr(sc.by_severity, sev.value.lower())))
+            SeverityChip(sev).drawOn(c, x + 10, y + 3.6 * mm)
+        y -= 14 * mm
+        for label, font, value in (
+            ("Scan date", MONO, _date(md.scan_timestamp, with_time=True)),
+            ("Report generated", MONO, _date(self.generated, with_time=True)),
+            ("Scope", SANS, f"{sc.total_entities} non-human identities, {_plural(sc.total_findings, 'finding')}"),
+            ("Scan ID", MONO, str(md.scan_id)),
+            ("Scanner", SANS, f"zetah-scanner {md.scanner_version}, read-only"),
+        ):
+            c.setFont(SEMI, 7)
             c.setFillColor(MUTED)
             c.drawString(MARGIN, y, label.upper())
-            c.setFont("Helvetica", 10)
+            c.setFont(font, 8)
             c.setFillColor(INK)
-            c.drawString(MARGIN + 42 * mm, y, value)
-            y -= 9 * mm
+            c.drawString(MARGIN + tile_w, y, _fit(value, font, 8, CONTENT_W - tile_w))
+            y -= 6.6 * mm
 
-        x = MARGIN
-        tile_w = (CONTENT_W - 3 * 4 * mm) / 4
-        for sev in Severity:
-            n = getattr(sc.by_severity, sev.value.lower())
-            c.setFillColor(SEV_COLOR[sev])
-            c.roundRect(x, 34 * mm, tile_w, 18 * mm, 2 * mm, stroke=0, fill=1)
-            c.setFillColor(colors.white)
-            c.setFont("Helvetica-Bold", 18)
-            c.drawCentredString(x + tile_w / 2, 42 * mm, str(n))
-            c.setFont("Helvetica-Bold", 7)
-            c.drawCentredString(x + tile_w / 2, 37 * mm, sev.value)
-            x += tile_w + 4 * mm
-
-        c.setFont("Helvetica", 7)
+        c.setFont(SANS, 7)
         c.setFillColor(MUTED)
-        c.drawString(MARGIN, 18 * mm, "This report contains security-sensitive information about identities, privileges and attack paths.")
-        c.drawString(MARGIN, 14 * mm, "Distribute on a need-to-know basis only.")
+        c.drawString(MARGIN, 14 * mm, "This report names identities, privileges and attack paths. Share it only with those "
+                                      "who need it.")
         c.restoreState()
 
     # ---- sections ---------------------------------------------------------- #
 
     def executive_summary(self) -> list[Flowable]:
         md, sc = self.md, self.md.summary_counts
-        band, band_color = score_band(md.hygiene_score)
-        out = self.h1("Executive summary", f"Point-in-time assessment of {_t(self.org)} · {_date(md.scan_timestamp)}")
+        out = self.h1("Executive summary", f"{_t(self.org)}, as read on {_date(md.scan_timestamp, with_time=True)}.")
 
         out.append(Table(
-            [[ScoreGauge(md.hygiene_score, 40 * mm), [self.para(p, "lead") for p in self.narrative()]]],
-            colWidths=[48 * mm, CONTENT_W - 48 * mm],
+            [[ScoreScale(md.hygiene_score, 40 * mm), [self.para(p, "lead") for p in self.narrative()]]],
+            colWidths=[52 * mm, CONTENT_W - 52 * mm],
             style=TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                              ("RIGHTPADDING", (0, 0), (0, 0), 8 * mm)]),
+                              ("RIGHTPADDING", (0, 0), (-1, -1), 0), ("TOPPADDING", (0, 0), (-1, -1), 0)]),
         ))
-        out.append(Spacer(1, 8))
-
-        tiles = []
-        for sev in Severity:
-            n = getattr(sc.by_severity, sev.value.lower())
-            tiles.append([self.para(str(n), "tile_value"), self.para(f"{sev.value} · {PRIORITY_HINT[sev].upper()}",
-                                                                   "tile_label")])
-        tw = (CONTENT_W - 9) / 4
-        t = Table([tiles], colWidths=[tw] * 4)
-        t.setStyle(TableStyle(
-            [("BACKGROUND", (i, 0), (i, 0), SEV_COLOR[sev]) for i, sev in enumerate(Severity)]
-            + [("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("TOPPADDING", (0, 0), (-1, -1), 7),
-               ("BOTTOMPADDING", (0, 0), (-1, -1), 8), ("LINEAFTER", (0, 0), (2, 0), 3, colors.white)]
-        ))
-        out += [t, Spacer(1, 10)]
+        missing = self.missing_reads()
+        if missing:
+            out += [Spacer(1, 2), self.not_read(
+                f"<b>Coverage note:</b> {', '.join(missing)} could not be evaluated, so what depends on them is unknown, "
+                "not clean. See Methodology &amp; coverage.")]
+        out.append(Spacer(1, 10))
+        out.append(self.cards([
+            [self.para(str(getattr(sc.by_severity, sev.value.lower())), "metric_value"), SeverityChip(sev), Spacer(1, 3),
+             self.para(PRIORITY_HINT[sev], "metric_label")] for sev in Severity]))
 
         out.append(self.para("Key indicators", "h2"))
         out.append(self.metrics_grid())
@@ -686,12 +883,13 @@ class _Report:
             for f in top:
                 e = self.entities[f.entity_id]
                 out.append(Table(
-                    [[self.badge(f.severity), self.para(
-                        f"<b>{_t(f.title)}</b> <font color='{_hex(MUTED)}'>· {_t(e.display_name)} "
-                        f"({TYPE_LABEL[e.entity_type].lower()})</font>", "cell")]],
+                    [[SeverityChip(f.severity), self.para(
+                        f"<font color='{_hex(INK)}'><b>{_t(f.title)}</b></font>, {_t(e.display_name)}, "
+                        f"{TYPE_NOUN[e.entity_type]}", "cell")]],
                     colWidths=[20 * mm, CONTENT_W - 20 * mm],
                     style=TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                                      ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2)]),
+                                      ("LINEBELOW", (0, 0), (-1, -1), 0.75, LINE),
+                                      ("TOPPADDING", (0, 0), (-1, -1), 2), ("BOTTOMPADDING", (0, 0), (-1, -1), 3)]),
                 ))
         else:
             out.append(self.para("No findings were raised in this assessment."))
@@ -703,7 +901,7 @@ class _Report:
             out.append(self.para("Strategic recommendations", "h2"))
             for i, (cat, text) in enumerate(recs, 1):
                 head, _, rest = text.partition(". ")
-                out.append(self.para(f"<b>{i}. {_t(head)}.</b> {_t(rest)}", "bullet"))
+                out.append(self.para(f"<b>{i}. {_t(head)}.</b> {_t(rest)}", "advice"))
         return out
 
     def agent_id_readiness(self) -> list[Flowable]:
@@ -717,18 +915,13 @@ class _Report:
         total = len(r.agents)
         accountable = f"{r.accountable} of {total}" + (f" ({r.unknown} unknown)" if r.unknown else "")
         tiles = [
-            (str(total), "AI AGENTS FOUND"),
-            (str(r.count("agent_id")) if r.agent_id_readable else "Unknown", "ON ENTRA AGENT ID"),
-            (str(r.count("legacy")), "OUTSIDE AGENT ID"),
-            (accountable, "WITH AN ACCOUNTABLE PERSON"),
+            (str(total), "AI agents found"),
+            (str(r.count("agent_id")) if r.agent_id_readable else "Unknown", "On Entra Agent ID"),
+            (str(r.count("legacy")), "Outside Agent ID"),
+            (accountable, "With an accountable person"),
         ]
-        tw = (CONTENT_W - 9) / 4
-        t = Table([[[self.para(_t(v), "tile_value"), self.para(label, "tile_label")] for v, label in tiles]],
-                  colWidths=[tw] * 4)
-        t.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, -1), NAVY), ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                               ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                               ("LINEAFTER", (0, 0), (2, 0), 3, colors.white)]))
-        out += [t, Spacer(1, 10)]
+        out += [self.cards([[self.para(_t(v), "metric_value"), self.para(label, "metric_label")] for v, label in tiles]),
+                Spacer(1, 10)]
         unreadable = (
             "Entra Agent ID identities could not be read in this scan (the scanning identity needs "
             "AgentIdentity.Read.All), so agents created with Agent ID may be missing from this page."
@@ -737,7 +930,7 @@ class _Report:
             out.append(self.para(
                 "No AI agents were identified. Agents that are not Entra Agent ID objects are found from tags and "
                 "naming patterns, so unlabelled agents may still exist among the service principals."))
-            return out + ([] if r.agent_id_readable else [Spacer(1, 6), self.para(unreadable)])
+            return out + ([] if r.agent_id_readable else [Spacer(1, 6), self.not_read(unreadable)])
 
         out.append(self.para("Bring under governance first", "h2"))
         first = r.govern_first()
@@ -745,23 +938,22 @@ class _Report:
             out.append(self.para(
                 "Agents running as ordinary identities with open findings, riskiest first. They carry the "
                 "permissions and credentials an attacker would use, without the sponsor and lifecycle that Agent ID "
-                "adds.", "body"))
+                "adds.", "lead"))
             rows = []
             for i, a in enumerate(first, 1):
-                owner = {True: _t(_owners_label(a.entity.owners)), None: "Unknown",
-                         False: "<font color='%s'><b>Nobody</b></font>" % _hex(SEV_COLOR[Severity.CRITICAL])}[a.accountable]
+                owner = self.owner_cell(a.entity, CONTENT_W * 0.20 - 12)
                 where = ("Managed identity" if a.entity.raw_metadata.get("servicePrincipalType") == "ManagedIdentity"
                          else "App registration / service principal")
-                label = f"{_t(a.entity.display_name)}<br/><font size=6.5 color='{_hex(MUTED)}'>{where}</font>"
+                label = f"{_t(a.entity.display_name)}<br/><font size=7 color='{_hex(MUTED)}'>{where}</font>"
                 rows.append([
-                    self.para(str(i), "cell"), self.para(label, "cell"), self.badge(a.worst),
+                    self.para(str(i), "cell"), self.para(label, "cell"), SeverityChip(a.worst),
                     self.para(str(len(a.findings)), "cell"),
-                    self.para("<br/>".join(sorted({_t(f.rule_id) for f in a.findings})), "cell"),
+                    self.para(_rule_codes(a.findings), "codes"),
                     self.para(owner, "cell"),
                 ])
             w = CONTENT_W
             out.append(self.data_table(["#", "Agent", "Worst", "Findings", "Rules", "Accountable"], rows,
-                                       [w * 0.05, w * 0.31, w * 0.13, w * 0.10, w * 0.17, w * 0.24]))
+                                       [w * n for n in (0.04, 0.25, 0.13, 0.09, 0.29, 0.20)]))
         else:
             out.append(self.para("No agent outside Agent ID has open findings."))
 
@@ -771,13 +963,11 @@ class _Report:
             rows = []
             for a in sorted(on_id, key=lambda a: a.risk, reverse=True):
                 kind = "Agent identity" if a.kind == "agent_id" else "Agent identity blueprint"
-                who = {True: _t(_owners_label(a.entity.owners)), None: "Sponsors not readable",
-                       False: "<font color='%s'><b>No owner or sponsor</b></font>" % _hex(SEV_COLOR[Severity.CRITICAL])}
                 rows.append([
-                    self.para(f"<b>{_t(a.entity.display_name)}</b><br/><font size=6.5 color='{_hex(MUTED)}'>{kind}"
+                    self.para(f"<b>{_t(a.entity.display_name)}</b><br/><font size=7 color='{_hex(MUTED)}'>{kind}"
                               "</font>", "cell"),
-                    self.para(who[a.accountable], "cell"),
-                    self.badge(a.worst) if a.worst else self.para("-", "cell"),
+                    self.para(self.owner_cell(a.entity, CONTENT_W * 0.34 - 11), "cell"),
+                    SeverityChip(a.worst) if a.worst else self.para("-", "cell"),
                     self.para(str(len(a.findings)), "cell"),
                 ])
             w = CONTENT_W
@@ -786,7 +976,7 @@ class _Report:
         elif r.agent_id_readable:
             out.append(self.para("None yet: every AI agent found runs as an ordinary identity."))
         else:
-            out.append(self.para(unreadable))
+            out.append(self.not_read(unreadable))
         out.append(Spacer(1, 6))
         out.append(self.para(
             f"<font color='{_hex(MUTED)}'>Readiness here means visibility and identity hygiene. It does not assess "
@@ -795,10 +985,9 @@ class _Report:
 
     def narrative(self) -> list[str]:
         md, sc = self.md, self.md.summary_counts
-        band, color = score_band(md.hygiene_score)
         types = sc.by_entity_type
         parts = [
-            f"<b>{_t(self.org)}</b> scored <b><font color='{_hex(color)}'>{md.hygiene_score}/100 ({band})</font></b>. "
+            f"<b>{_t(self.org)}</b> scored <b>{md.hygiene_score}/100 ({score_band(md.hygiene_score)})</b>. "
             f"The assessment inventoried <b>{sc.total_entities}</b> non-human identities "
             f"({types.app_registration} app registrations, {types.service_principal} service principals, "
             f"{types.managed_identity} managed identities, {types.ai_agent} AI agents"
@@ -824,14 +1013,6 @@ class _Report:
                 f"<b>{len(agents)} AI agent{'s' if len(agents) != 1 else ''}</b> were identified; "
                 f"{risky} carr{'y' if risky != 1 else 'ies'} governance or privilege findings."
             )
-        missing = [n for n, ok in (("Graph permissions", self.permissions_known),
-                                   ("delegated consents", self.consents_known), ("directory roles", self.roles_known),
-                                   ("sign-in activity", self.signins_known), ("Azure RBAC", self.azure_known)) if not ok]
-        if missing:
-            parts.append(
-                f"<font color='{_hex(MUTED)}'>Coverage note: {', '.join(missing)} could not be evaluated; "
-                "see Methodology &amp; coverage.</font>"
-            )
         return parts
 
     def metrics_grid(self) -> Table:
@@ -842,31 +1023,21 @@ class _Report:
             if f.rule_id in {"NHI-PERM-001", "NHI-RBAC-001"}
             or (f.rule_id == "NHI-PERM-003" and f.severity is Severity.CRITICAL)
         }
+        takeover_read = (self.permissions_known and self.roles_known and self.azure_known
+                         and "azure_role_assignments" not in self.partial)
         metrics = [
             (str(sc.total_entities), "Non-human identities"),
             (str(sc.orphaned_identities), "Orphaned (no owner)"),
-            (str(len(privileged)) if self.permissions_known and self.roles_known else "n/a",
-             "Identities with tenant / Azure takeover rights"),
+            (str(len(privileged)) if privileged or takeover_read else "Not read",
+             "Identities with tenant / Azure takeover rights" + ("" if takeover_read else ", not all read")),
             (str(sc.by_entity_type.ai_agent), "AI agents identified"),
-            (str(rules["NHI-DORM-001"] + rules["NHI-DORM-002"]) if self.signins_known else "n/a",
+            (str(rules["NHI-DORM-001"] + rules["NHI-DORM-002"]) if self.signins_known else "Not read",
              "Dormant or unused with valid credentials"),
             (str(rules["NHI-SEC-002"]), "Apps with long-lived secrets"),
             (str(rules["NHI-SEC-004"]), "Service principals with hidden credentials"),
-            (str(rules["NHI-AGENT-003"]) if self.permissions_known else "n/a", "AI agents with an exfiltration path"),
+            (str(rules["NHI-AGENT-003"]) if self.permissions_known else "Not read", "AI agents with an exfiltration path"),
         ]
-        cells = [[self.para(v, "metric_value"), self.para(_t(l), "metric_label")] for v, l in metrics]
-        rows = [cells[i:i + 4] for i in range(0, len(cells), 4)]
-        w = CONTENT_W / 4
-        t = Table(rows, colWidths=[w] * 4)
-        t.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, -1), PANEL),
-            ("LINEAFTER", (0, 0), (2, -1), 3, colors.white),
-            ("LINEBELOW", (0, 0), (-1, 0), 3, colors.white),
-            ("VALIGN", (0, 0), (-1, -1), "TOP"),
-            ("TOPPADDING", (0, 0), (-1, -1), 7), ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-            ("LEFTPADDING", (0, 0), (-1, -1), 8),
-        ]))
-        return t
+        return self.cards([[self.para(v, "metric_value"), self.para(_t(label), "metric_label")] for v, label in metrics])
 
     def recommendations(self) -> list[tuple[FindingCategory, str]]:
         per_cat: dict[FindingCategory, list[SecurityFinding]] = defaultdict(list)
@@ -881,8 +1052,17 @@ class _Report:
         rows = []
         for cat in FindingCategory:
             counts = Counter(f.severity for f in self.p.findings if f.category is cat)
-            rows.append((CATEGORY_LABEL[cat], dict(counts)))
-        out.append(StackedBars(rows, CONTENT_W))
+            total, checked = sum(counts.values()), self.checked(cat)
+            zero = f"<font color='{_hex(MUTED)}'>{'0' if checked == 'all' else '-'}</font>"
+            note = {"all": "", "some": f"<br/><font size=7 color='{_hex(MUTED)}'>not all checked</font>",
+                    "none": ""}[checked]
+            rows.append([self.para(CATEGORY_LABEL[cat] + note, "cellb"),
+                         *(self.para(f"<b>{counts[sev]}</b>" if counts[sev] else zero, "cell") for sev in Severity),
+                         self.para("Not checked" if checked == "none" and not total else str(total) if total else zero,
+                                   "cellb")])
+        table = self.data_table(["Category", *SEV_LABEL.values(), "Total"], rows,
+                                [CONTENT_W * w for w in (0.38, 0.12, 0.12, 0.12, 0.12, 0.14)])
+        out.append(table)
 
         out.append(self.para("Identity inventory composition", "h2"))
         inv_rows = []
@@ -894,7 +1074,7 @@ class _Report:
             inv_rows.append([
                 self.para(TYPE_LABEL[et], "cellb"), self.para(str(len(ents)), "cell"),
                 self.para(str(with_findings), "cell"), self.para(str(orphaned), "cell"),
-                self.badge(worst) if worst else self.para("-", "cell"),
+                SeverityChip(worst) if worst else self.para("-", "cell"),
             ])
         w = CONTENT_W
         out.append(self.data_table(["Identity type", "Count", "With findings", "Orphaned", "Worst severity"],
@@ -908,17 +1088,15 @@ class _Report:
         rows = []
         for i, e in enumerate(ranked, 1):
             fs = self.by_entity[e.entity_id]
-            owner = "<font color='%s'><b>None (orphaned)</b></font>" % _hex(SEV_COLOR[Severity.CRITICAL]) \
-                if e.is_orphaned else _t(_owners_label(e.owners) or "n/a (by design)")
             rows.append([
                 self.para(str(i), "cell"), self.para(self.entity_label(e), "cell"),
-                self.badge(self.worst(fs)), self.para(str(len(fs)), "cell"),
-                self.para("<br/>".join(sorted({_t(f.rule_id) for f in fs})), "cell"),
-                self.para(owner, "cell"),
+                SeverityChip(self.worst(fs)), self.para(str(len(fs)), "cell"),
+                self.para(_rule_codes(fs), "codes"),
+                self.para(self.owner_cell(e, CONTENT_W * 0.20 - 12), "cell"),
             ])
         if rows:
             out.append(self.data_table(["#", "Identity", "Worst", "Findings", "Rules", "Owner"], rows,
-                                       [w * 0.05, w * 0.30, w * 0.13, w * 0.10, w * 0.17, w * 0.25]))
+                                       [w * n for n in (0.04, 0.23, 0.13, 0.09, 0.31, 0.20)]))
         else:
             out.append(self.para("No identity has open findings."))
         return out
@@ -941,10 +1119,10 @@ class _Report:
         for i, f in enumerate(shown, 1):
             rule = self.rules.get(f.rule_id)
             rows.append([
-                self.para(f"<b>{PRIORITY[f.severity]}</b><br/><font size=6.5 color='{_hex(MUTED)}'>"
-                          f"{PRIORITY_HINT[f.severity]}</font>", "cell"),
+                [SeverityChip(f.severity), Spacer(1, 2),
+                 self.para(f"<b>{PRIORITY[f.severity]}</b>, {PRIORITY_HINT[f.severity].lower()}", "cell")],
                 self.para(f"<font color='{_hex(MUTED)}'>{i:02d}</font> {_t(f.title)}<br/>"
-                          f"<font size=6.5 color='{_hex(MUTED)}'>{_t(' · '.join([f.rule_id, *f.owasp]))}</font>",
+                          f"<font name='{MONO}' size=7 color='{_hex(MUTED)}'>{_t(', '.join([f.rule_id, *f.owasp]))}</font>",
                           "cell"),
                 self.para(self.entity_label(self.entities[f.entity_id]), "cell"),
                 self.para(_t(rule.action if rule else "See detailed findings"), "cell"),
@@ -952,7 +1130,7 @@ class _Report:
         w = CONTENT_W
         sev_style = [("LINEBEFORE", (0, i), (0, i), 3, SEV_COLOR[f.severity]) for i, f in enumerate(shown, 1)]
         out.append(self.data_table(["Priority", "Issue", "Identity", "Recommended action"], rows,
-                                   [w * 0.13, w * 0.37, w * 0.22, w * 0.28], extra_style=sev_style))
+                                   [w * 0.165, w * 0.325, w * 0.24, w * 0.27], extra_style=sev_style))
         if capped:
             out.append(self.more_in_json(len(self.p.findings) - len(shown), "findings"))
         return out
@@ -966,7 +1144,7 @@ class _Report:
         rows = []
         for rule_id, fs in ordered:
             rule = self.rules.get(rule_id)
-            rows.append([self.badge(fs[0].severity), self.para(f"<b>{_t(rule_id)}</b><br/>{_t(fs[0].title)}", "cell"),
+            rows.append([SeverityChip(fs[0].severity), self.para(f"<b>{_t(rule_id)}</b><br/>{_t(fs[0].title)}", "cell"),
                          self.para(str(len(fs)), "cell"),
                          self.para(_t(rule.action if rule else "See detailed findings"), "cell")])
         w = CONTENT_W
@@ -990,10 +1168,10 @@ class _Report:
                 "<b>Review every command before you run it.</b> These commands change a live tenant and come from a "
                 "point-in-time scan: check that they still apply, understand what depends on the identity, and run "
                 "them in a change window. Steps that could break a running workload are commented out on purpose: "
-                "uncomment them only after the check described above them.", "cell")]],
+                "uncomment them only after the check described above them. A line that ends with \\ continues on the next one, in "
+                "bash and zsh.", "cell")]],
             colWidths=[CONTENT_W],
-            style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), SEV_TINT[Severity.HIGH]),
-                              ("LINEBEFORE", (0, 0), (0, -1), 2, SEV_COLOR[Severity.HIGH]),
+            style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), PANEL), ("BOX", (0, 0), (-1, -1), 0.75, LINE_STRONG),
                               ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8),
                               ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]),
         ))
@@ -1001,61 +1179,216 @@ class _Report:
         for i, f in enumerate(shown, 1):
             e = self.entities[f.entity_id]
             head = Table(
-                [[self.badge(f.severity, 19 * mm),
-                  self.para(f"<font color='{_hex(MUTED)}'>{i:02d}</font>&nbsp;&nbsp;<b>{_t(f.title)}</b>", "h3")]],
-                colWidths=[22 * mm, CONTENT_W - 22 * mm],
+                [[SeverityChip(f.severity), self.para(f"{i:02d}. {_t(f.title)}", "h3"), self.para(_t(f.rule_id), "monoright")]],
+                colWidths=[25 * mm, CONTENT_W - 53 * mm, 28 * mm],
                 style=TableStyle([("VALIGN", (0, 0), (-1, -1), "MIDDLE"), ("LEFTPADDING", (0, 0), (-1, -1), 0),
-                                  ("BACKGROUND", (0, 0), (-1, -1), SEV_TINT[f.severity]),
-                                  ("LEFTPADDING", (0, 0), (0, 0), 5),
-                                  ("TOPPADDING", (0, 0), (-1, -1), 5), ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                                  ("LEFTPADDING", (0, 0), (0, 0), 8), ("BACKGROUND", (0, 0), (-1, -1), SURFACE),
+                                  ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                                  ("LINEABOVE", (0, 0), (-1, -1), 0.75, LINE), ("LINEBELOW", (0, 0), (-1, -1), 0.75, LINE),
                                   ("LINEBEFORE", (0, 0), (0, 0), 3, SEV_COLOR[f.severity])]),
             )
-            meta = self.para(
-                f"<b>{_t(e.display_name)}</b> · {TYPE_LABEL[e.entity_type]} · Object ID {_t(e.entity_id)}"
-                + (f" · App ID {_t(e.app_id)}" if e.app_id else "")
-                + f"<br/>Rule {_t(f.rule_id)} · {CATEGORY_LABEL[f.category]} · Priority {PRIORITY[f.severity]} "
-                  f"({PRIORITY_HINT[f.severity].lower()}) · Finding ID {f.finding_id[:16]}"
-                + (f"<br/>OWASP {_t(' · '.join(owasp.label(c) for c in f.owasp))}" if f.owasp else ""),
-                "small",
-            )
-            attack = Table(
-                [[self.para(f"<b>Attack path.</b> {_t(f.attack_path_context, MAX_PARAGRAPH).replace(chr(10), '<br/>')}",
-                            "cell")]],
-                colWidths=[CONTENT_W],
-                style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), PANEL),
-                                  ("LINEBEFORE", (0, 0), (0, -1), 2, NAVY_2),
-                                  ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                                  ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]),
-            )
+            ids = f"object {_t(e.entity_id)}" + (f", app {_t(e.app_id)}" if e.app_id else "") + f", finding {f.finding_id[:16]}"
             block: list[Flowable] = [KeepTogether([
-                head, Spacer(1, 4), meta, self.para("FINDING", "label"), self.para(_t(f.description, MAX_PARAGRAPH)),
-                Spacer(1, 6), attack,
+                head, Spacer(1, 6), self.para(self.involved(e)), self.para(ids, "mono"),
+                self.para("WHAT HAPPENED", "label"), self.para(_t(f.description, MAX_PARAGRAPH)), Spacer(1, 3),
             ])]
-            if f.evidence:
-                block.append(self.para("EVIDENCE", "label"))
-                lines = _evidence_lines(f.evidence)
+            path = self.chain_path(f)
+            evidence = {k: v for k, v in f.evidence.items() if k != "steps"} if path else f.evidence
+            if evidence:
+                lines = _evidence_lines(evidence)
                 if len(lines) > EVIDENCE_LINES:
                     lines = lines[:EVIDENCE_LINES] + [f"… {len(lines) - EVIDENCE_LINES} more lines of evidence in the "
                                                       "JSON payload (--json)"]
-                block += [self.para(line, "evidence") for line in lines]
-            block.append(self.para("REMEDIATION · REVIEW BEFORE RUNNING", "label"))
-            commands = safe_remediation(f.remediation_cli).splitlines()
-            if len(commands) > COMMAND_LINES:
-                commands = commands[:COMMAND_LINES] + [f"# … {len(commands) - COMMAND_LINES} more lines in the JSON "
-                                                       "payload (--json)"]
-            code_rows = [[self.para(_t(line) or "&nbsp;", "codecomment" if line.lstrip().startswith("#") else "code")]
-                         for line in commands]
-            block.append(Table(code_rows, colWidths=[CONTENT_W], style=TableStyle([
-                ("BACKGROUND", (0, 0), (-1, -1), CODE_BG),
-                ("LEFTPADDING", (0, 0), (-1, -1), 8), ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                block += [self.para(line, "evidencehead" if line.endswith(":</font>") else "evidence") for line in lines]
+            why = [self.para("WHY IT IS A RISK", "label"),
+                   path or self.para(_t(f.attack_path_context, MAX_PARAGRAPH).replace("\n", "<br/>"))]
+            if path:
+                why.append(Spacer(1, 5))
+            why.append(self.para(f"Category: {CATEGORY_LABEL[f.category]}." + (
+                f" OWASP: {_t(', '.join(owasp.label(c) for c in f.owasp))}." if f.owasp else ""), "small"))
+            block += why
+            block.append(KeepTogether([self.para("HOW TO DECIDE", "label"), *(self.para(t) for t in self.decide(f, e))]))
+            # the label is the head of the table: it opens every page the commands reach, with the finding they belong to
+            label = (f"HOW TO FIX IT: REVIEW BEFORE RUNNING<font name='{SANS}'>, finding {i:02d}, "
+                     f"{_t(e.display_name, 60)}</font>")
+            commands = _command_lines(f.remediation_cli)
+            code_rows = [[self.para(label, "label")]] + [
+                [self.para(_t(line, MAX_PARAGRAPH) or "&nbsp;", "codecomment" if line.startswith("#") else "code")]
+                for line in commands]
+            block.append(Spacer(1, 6))
+            block.append(Table(code_rows, colWidths=[CONTENT_W], repeatRows=1, style=TableStyle([
+                ("BACKGROUND", (0, 1), (-1, -1), PANEL),
+                ("LEFTPADDING", (0, 0), (-1, 0), 0), ("LEFTPADDING", (0, 1), (-1, -1), 8),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 0),
                 ("TOPPADDING", (0, 0), (-1, -1), 1.5), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.5),
-                ("TOPPADDING", (0, 0), (-1, 0), 6), ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
+                ("TOPPADDING", (0, 1), (-1, 1), 6), ("BOTTOMPADDING", (0, -1), (-1, -1), 6),
+                ("NOSPLIT", (0, 0), (0, min(3, len(code_rows) - 1))),
+                # a command never continues on the next page: copying it would pick up the footer in the middle
+                *(("NOSPLIT", (0, a), (0, b)) for a, b in _command_spans(commands)),
             ])))
-            block.append(Spacer(1, 16))
+            block.append(Spacer(1, 20))
             out += [CondPageBreak(45 * mm), *block]
         if len(shown) < len(self.p.findings):
             out.append(self.more_in_json(len(self.p.findings) - len(shown), "findings"))
         return out
+
+    def chain_path(self, f: SecurityFinding) -> Optional[Table]:
+        """An attack chain drawn step by step, each with the read that proves it. None when the evidence is not in the
+        shape the scanner writes, or says something else than the text of the finding: then the text is shown."""
+        steps, cut = f.evidence.get("steps"), f.evidence.get("cut_step")
+        if f.category is not FindingCategory.ATTACK_CHAIN or not isinstance(steps, list) or not 0 < len(steps) <= 12:
+            return None
+        for st in steps:
+            proofs = st.get("proofs") if isinstance(st, dict) else None
+            if (not isinstance(proofs, list) or len(proofs) > 12 or not all(isinstance(x, dict) for x in proofs)
+                    or not isinstance(st.get("text"), str)):
+                return None
+        told = "\n".join(f"{i}. {st['text']}" + (f" (assumes {st['assumption']})" if st.get("assumption") else "")
+                         for i, st in enumerate(steps, 1))
+        if told != f.attack_path_context:  # the drawing never says less, or something else, than the text
+            return None
+        rows, style = [], []
+        for i, st in enumerate(steps, 1):
+            kind = {"door": "WAY IN", "control": "LINK", "goal": "WHERE IT ARRIVES"}.get(str(st.get("kind")), "STEP")
+            label = kind + (", NOT PROVEN" if st.get("proven") is not True else "") + (
+                f", <font color='{_hex(INK)}'>BREAK IT HERE</font>" if i == cut else "")
+            cell = [self.para(label, "cellhead"), self.para(f"<font color='{_hex(INK)}'>{_t(st['text'])}</font>")]
+            if st.get("assumption"):
+                cell.append(self.para(f"Holds if {_t(st['assumption'])}.", "small"))
+            # each proof is a row of its own, so that a long step can continue on the next page
+            style += [("TOPPADDING", (0, len(rows)), (-1, len(rows)), 4),
+                      ("NOSPLIT", (0, len(rows)), (0, len(rows) + min(1, len(st["proofs"]))))]
+            rows.append([self.para(str(i), "cellb"), cell])
+            rows += [["", self.para(_t(f"{x.get('source')}, read {_fmt_time(x.get('read_at'))}: {x.get('item')}"), "mono")]
+                     for x in st["proofs"]]
+            style.append(("BOTTOMPADDING", (0, len(rows) - 1), (-1, len(rows) - 1), 6))
+        return Table(rows, colWidths=[7 * mm, CONTENT_W - 7 * mm], style=TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"), ("LINEAFTER", (0, 0), (0, -1), 1.5, LINE_STRONG),
+            ("LEFTPADDING", (0, 0), (0, -1), 0), ("LEFTPADDING", (1, 0), (1, -1), 10),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+            ("TOPPADDING", (0, 0), (-1, -1), 0), ("BOTTOMPADDING", (0, 0), (-1, -1), 0), *style]))
+
+    def checked(self, cat: FindingCategory) -> str:
+        """Whether the checks of a category ran: "all", "some" or "none". A zero is a result only when all did."""
+        rules = [r.rule_id for r in RULES if r.category is cat]
+        ran = sum(r in self.md.rules_evaluated for r in rules)
+        full = ran == len(rules) and all(self.read_in_full(r) for r in RULES if r.category is cat)
+        return "all" if full else "some" if ran else "none"
+
+    def read_in_full(self, rule: Rule) -> bool:
+        """Whether a rule that ran saw everything it judges: if not, no finding does not mean a pass."""
+        if rule.category is FindingCategory.ATTACK_CHAIN:
+            return not self.partial - {"ai_accounts", "sponsors"}
+        needs = {"azure": {"azure_role_assignments"}, "ai_accounts": {"ai_accounts"},
+                 "federation": {"app_federated_credentials", "mi_federated_credentials"}}.get(rule.requires or "", set())
+        if rule.rule_id == VENDOR_RULE:
+            needs = {"resource_permissions"}
+        elif rule.category in (FindingCategory.AI_AGENT_GOVERNANCE, FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS,
+                               FindingCategory.AZURE_RBAC_PRIVILEGE):  # agents hold permissions and roles too
+            needs = needs | {"agent_identities"}
+        if rule.rule_id == "NHI-AGENT-001":
+            needs = needs | {"sponsors"}
+        return not self.partial & needs
+
+    def owner_cell(self, e: NHIEntity, width: float) -> str:
+        if e.is_orphaned:
+            return "<b>Nobody</b>"
+        if e.owners:
+            off = len(_accountable(e)[1])
+            return _name_lines(e.owners, width) + (f"<br/><b>{_plural(off, 'account')} disabled</b>" if off else "")
+        return "Sponsors not read" if e.raw_metadata.get("sponsors_unknown") is True else "None, by design"
+
+    def involved(self, e: NHIEntity) -> str:
+        """Who is involved, in one line: the identity, its kind, who answers for it, its last sign-in."""
+        active, off, things = _accountable(e)
+        if not e.is_orphaned and (active or off or things):
+            owner = f"owner <b>{_t(_names([*active, *(f'{n} (account disabled)' for n in off), *things]))}</b>"
+        else:
+            owner = ("<b>no owner</b>" if e.is_orphaned else
+                     "sponsors not read" if e.raw_metadata.get("sponsors_unknown") is True else "no owner by design")
+        seen = {"seen": f"last sign-in {_date(e.last_sign_in)}", "never": "no sign-in recorded",
+                "elsewhere": "no service principal in this tenant", "not_read": "sign-ins not read"}[self.activity(e)]
+        if e.entity_type is EntityType.API_KEY:
+            seen = "key use not read"
+        return f"<b>{_t(e.display_name)}</b>, {TYPE_NOUN[e.entity_type]}, {owner}, {seen}" + (
+            "." if e.is_enabled else ", <b>disabled</b>.")
+
+    def activity(self, e: NHIEntity) -> str:
+        """What is known of its sign-ins: "seen", "never", "elsewhere" (they happen in other tenants) or "not_read"."""
+        if e.entity_type is EntityType.APP_REGISTRATION and not e.raw_metadata.get("service_principal_id"):
+            return "elsewhere"
+        # the sign-in report is keyed by application: without an app id there is nothing to look up
+        if not self.signins_known or e.entity_type is EntityType.API_KEY or not e.app_id:
+            return "not_read"
+        return "seen" if e.last_sign_in else "never"
+
+    def last_seen(self, e: NHIEntity) -> str:
+        return {"seen": _date(e.last_sign_in), "never": "Never", "elsewhere": "n/a", "not_read": "Not read"}[self.activity(e)]
+
+    def who_decides(self, e: NHIEntity) -> str:
+        active, off, things = _accountable(e)
+        if active:
+            return f"Decide with {_t(_names(active))}." + (
+                f" The account of {_t(_names(off))} is disabled." if off else "")
+        if off:
+            return ("The account of every recorded owner is disabled: name a person who answers for this identity "
+                    "before you change it.")
+        if things:
+            return (f"No person answers for this identity, only {_t(_names(things))}: name a person who does before "
+                    "you change it.")
+        if e.is_orphaned:
+            return "Nobody answers for this identity: name a person who does before you change it."
+        raw = e.raw_metadata
+        if raw.get("sponsors_unknown") is True:
+            return "Its sponsors were not read: find out who answers for it before you change it."
+        if raw.get("is_microsoft_first_party") is True and raw.get("servicePrincipalType") != "ManagedIdentity":
+            return "This is a Microsoft service, with no owner here: decide with whoever administers the tenant."
+        if raw.get("is_external_app") is True and raw.get("servicePrincipalType") != "ManagedIdentity":
+            return "Its owners are in the publisher's tenant: decide with whoever uses this app here."
+        return "It has no owner by design: decide with whoever runs the Azure resource it belongs to."
+
+    def before_changing(self, e: NHIEntity) -> Optional[str]:
+        """What stops working, from the last sign-in that was read. Never "disable it" where that would break something
+        or cannot be done."""
+        if e.record is None or e.raw_metadata.get("is_microsoft_first_party") is True:
+            return None  # a Microsoft service stays on: what has to go is in the recommendation of the rule
+        if e.entity_type is EntityType.API_KEY:
+            return "Key use was not read: find what calls this account before you change it." if e.is_enabled else None
+        if not e.is_enabled:
+            return "It is already disabled: make sure nobody plans to enable it again, then clean up."
+        activity = self.activity(e)
+        if activity == "elsewhere":
+            return "It has no service principal in this tenant: sign-ins in other tenants cannot be seen from here."
+        if activity == "not_read":
+            return "Sign-ins were not read, so nothing here says whether a workload uses it: ask before you change it."
+        days = (self.md.scan_timestamp - e.last_sign_in).days if e.last_sign_in else None
+        if days is None or days >= self.dormant_days:  # the silence means nothing for what the dormancy rules skip
+            quiet = "No sign-in is recorded in this tenant" if days is None else f"No sign-in in the {days} days before the scan"
+            if e.raw_metadata.get("servicePrincipalType") == "ManagedIdentity":
+                return f"{quiet}: check with whoever runs the Azure resource before you change it."
+            if (e.record.profile.sign_in_audience or "") not in ("", "AzureADMyOrg"):
+                return (f"{quiet}, but the app accepts other tenants and its sign-ins there cannot be seen from here: ask "
+                        "whoever runs it before you change it.")
+        if days is None:
+            return "No sign-in is recorded in this tenant: check with whoever created it, then disable it first."
+        on = _date(e.last_sign_in)
+        if days < 0:
+            return f"Its last sign-in ({on}) is later than the scan: do not rely on that date, ask before you change it."
+        if days < 7:
+            return f"Last sign-in {on}, in the week before the scan: something uses it. Find that workload first."
+        if days < self.dormant_days:
+            return (f"Last sign-in {on}, {_plural(days, 'day')} before the scan: it may be a monthly or quarterly job. Ask "
+                    "before you change it.")
+        return f"{quiet}: disable it first, wait a week, then clean up."
+
+    def decide(self, f: SecurityFinding, e: NHIEntity) -> list[str]:
+        """What to settle before running anything, from the data read and the rule."""
+        out = [self.who_decides(e), self.before_changing(e)]
+        rule = self.rules.get(f.rule_id)
+        if rule:
+            out.append(f"Recommended: {_t(rule.action[:1].lower() + rule.action[1:])}.")
+        out.append(f"Priority {PRIORITY[f.severity]}, {PRIORITY_HINT[f.severity].lower()}.")
+        return [x for x in out if x]
 
     def vendors(self) -> list[Flowable]:
         vendors = vendor_view(self.p)
@@ -1078,29 +1411,33 @@ class _Report:
             listed += 1
             apps_listed += len(v.apps)
             header_rows.append(len(rows) + 1)
-            rows.append([self.para(self._vendor_label(v), "cell"), "", "", ""])
+            rows.append([self.para(self._vendor_label(v), "cell"), "", "", SeverityChip(v.worst) if v.worst else ""])
             for a in v.apps:
                 e = a.entity
-                last = ("n/a" if not self.signins_known else (_date(e.last_sign_in) if e.last_sign_in else "Never"))
-                status = f"{'Enabled' if e.is_enabled else '<b>Disabled</b>'}<br/>Last sign-in {_t(last)}"
+                status = self.status_cell(e)
                 if a.permissions is None:
                     perms = "Not read in this scan"
                 elif not a.permissions:
-                    perms = f"<font color='{_hex(MUTED)}'>None tenant-wide</font>"
+                    perms = f"<font color='{_hex(MUTED)}'>None {'tenant-wide' if a.all_apis_read else 'on Microsoft Graph'}</font>"
                 else:
+                    shown = sorted(a.permissions, key=lambda p: (-p.severity.rank, not p.write))[:PERMISSION_ROWS]
                     perms = "<br/>".join(
-                        (f"<font color='{_hex(SEV_COLOR[Severity.CRITICAL])}'><b>{_t(p.permission)}</b> (write)</font>"
-                         if p.write else _t(p.permission)) + f" <font size=6 color='{_hex(MUTED)}'>{_t(p.api)}</font>"
-                        for p in a.permissions)
-                consents = ("None" if not a.delegated_scopes else
+                        f"<font name='{MONO}' size=7 color='{_hex(INK if p.write else MUTED)}'>{_t(p.permission, 80)}</font>"
+                        + (" <b>(write)</b>" if p.write else "") + f" <font size=7 color='{_hex(MUTED)}'>{_t(p.api, 60)}</font>"
+                        for p in shown)
+                    if len(shown) < len(a.permissions):
+                        perms += f"<br/>and {len(a.permissions) - len(shown)} more in the JSON payload (--json)"
+                if a.permissions is not None and not a.all_apis_read:
+                    perms += "<br/>Exchange or SharePoint not read"
+                consents = ("Not read" if not a.delegated_read else "None" if not a.delegated_scopes else
                             f"{a.delegated_scopes} scope(s)" + ("<br/>for all users" if a.delegated_all_users else ""))
                 rows.append([self.para(self.entity_label(e), "cell"), self.para(status, "cell"),
                              self.para(perms, "cell"), self.para(consents, "cell")])
         style = [s for r in header_rows for s in (
-            ("SPAN", (0, r), (-1, r)), ("BACKGROUND", (0, r), (-1, r), PANEL),
-            ("LINEABOVE", (0, r), (-1, r), 0.8, NAVY_2))]
+            ("SPAN", (0, r), (2, r)), ("BACKGROUND", (0, r), (-1, r), PANEL),
+            ("LINEABOVE", (0, r), (-1, r), 0.75, LINE_STRONG))]
         out.append(self.data_table(["Vendor / app", "Status", "Tenant-wide application permissions",
-                                    "Delegated consents"], rows, widths, zebra=False, extra_style=style))
+                                    "Delegated consents"], rows, widths, extra_style=style))
         if listed < len(vendors):
             rest = vendors[listed:]
             out.append(self.more_in_json(len(rest), f"vendors, with {sum(len(v.apps) for v in rest)} apps,"))
@@ -1112,10 +1449,8 @@ class _Report:
 
     def _vendor_label(self, v: Vendor) -> str:
         name = ", ".join(v.publishers) or "No verified publisher"
-        worst = v.worst
-        tail = (f" · <font color='{_hex(SEV_COLOR[worst])}'><b>{worst.value}</b></font>" if worst else "")
-        return (f"<b>{_t(name)}</b> · {len(v.apps)} app(s){tail}<br/>"
-                f"<font size=6 color='{_hex(MUTED)}'>Publisher tenant {_t(v.tenant_id)}</font>")
+        return (f"<b>{_t(name)}</b>, {len(v.apps)} app(s)<br/>"
+                f"<font name='{MONO}' size=7 color='{_hex(MUTED)}'>Publisher tenant {_t(v.tenant_id)}</font>")
 
     def inventory(self) -> list[Flowable]:
         entities = self.p.entities
@@ -1132,32 +1467,23 @@ class _Report:
         for e in entities:
             fs = self.by_entity.get(e.entity_id, [])
             worst = self.worst(fs)
-            owner = (f"<font color='{_hex(SEV_COLOR[Severity.CRITICAL])}'><b>Orphaned</b></font>" if e.is_orphaned
-                     else _t(_owners_label(e.owners) or "n/a (by design)"))
-            disabled = sum(o.account_enabled is False for o in (e.record.owners.items if e.record else []))
-            if disabled and not e.is_orphaned:
-                owner += (f"<br/><font color='{_hex(SEV_COLOR[Severity.HIGH])}'><b>{disabled} owner account(s) "
-                          f"disabled</b></font>")
-            no_local_sp = e.entity_type is EntityType.APP_REGISTRATION and not e.raw_metadata.get("service_principal_id")
-            last = "n/a" if not self.signins_known or no_local_sp else (_date(e.last_sign_in) if e.last_sign_in else "Never")
-            sev_text = (f"<font color='{_hex(SEV_COLOR[worst])}'><b>{len(fs)} · {worst.value}</b></font>"
-                        if worst else f"<font color='#079455'>0</font>")
             rows.append([
-                self.para(f"{_t(e.display_name)}<br/><font size=6 color='{_hex(MUTED)}'>"
-                          f"{_t(e.app_id or e.entity_id)}</font>", "cell"),
+                self.para(f"<font color='{_hex(INK)}'>{_t(e.display_name)}</font><br/><font name='{MONO}' size=7 color='{_hex(MUTED)}'>"
+                          f"{_t(e.app_id or e.entity_id, 200)}</font>", "cell"),
                 self.para(TYPE_LABEL[e.entity_type], "cell"),
-                self.para(owner, "cell"),
-                self.para(f"<font size=6>{'<br/>'.join(map(_t, _access_lines(e, self.md.scan_timestamp)))}</font>",
+                self.para(self.owner_cell(e, CONTENT_W * 0.20 - 11), "cell"),
+                self.para(f"<font size=7>{'<br/>'.join(map(_t, _access_lines(e, self.md.scan_timestamp, "azure_role_assignments" in self.partial)))}</font>",
                           "cell"),
-                self.para(_t(last), "cell"),
-                self.para("Enabled" if e.is_enabled else "Disabled", "cell"),
-                self.para(sev_text, "cell"),
+                self.para(self.status_cell(e), "cell"),
+                [self.para(str(len(fs)), "cell"), *([SeverityChip(worst)] if worst else [])],
             ])
         w = CONTENT_W
-        out.append(self.data_table(["Identity", "Type", "Owner(s)", "Access & credentials", "Last sign-in", "Status",
-                                    "Findings"], rows,
-                                   [w * 0.21, w * 0.11, w * 0.2, w * 0.2, w * 0.1, w * 0.08, w * 0.1]))
+        out.append(self.data_table(["Identity", "Type", "Owner(s)", "Access & credentials", "Status", "Findings"], rows,
+                                   [w * n for n in (0.24, 0.115, 0.20, 0.18, 0.13, 0.135)]))
         return out
+
+    def status_cell(self, e: NHIEntity) -> str:
+        return f"{'Enabled' if e.is_enabled else '<b>Disabled</b>'}<br/>Last sign-in {self.last_seen(e)}"
 
     def methodology(self) -> list[Flowable]:
         md = self.md
@@ -1171,28 +1497,29 @@ class _Report:
         ))
 
         out.append(self.para("Data sources", "h2"))
-        ok = "<font color='#079455'><b>Collected</b></font>"
-        ko = f"<font color='{_hex(SEV_COLOR[Severity.HIGH])}'><b>Not available</b></font>"
+        ok = "<b>Collected</b>"
+        ko = f"<font color='{_hex(MUTED)}'>Not read</font>"
         src_rows = [
-            [self.para("Microsoft Graph · directory", "cellb"),
+            [self.para("Microsoft Graph: directory", "cellb"),
              self.para("App registrations, service principals, owners, credential metadata", "cell"),
              self.para(ok, "cell")],
-            [self.para("Microsoft Graph · permissions", "cellb"),
+            [self.para("Microsoft Graph: permissions", "cellb"),
              self.para("Application permissions on Microsoft Graph", "cell"),
              self.para(ok if self.permissions_known else ko, "cell")],
-            [self.para("Microsoft Graph · consents", "cellb"),
+            [self.para("Microsoft Graph: consents", "cellb"),
              self.para("Delegated permissions consented to client apps, for all users or per user", "cell"),
              self.para(ok if self.consents_known else ko, "cell")],
-            [self.para("Microsoft Graph · roles", "cellb"),
+            [self.para("Microsoft Graph: roles", "cellb"),
              self.para("Entra directory role assignments, directly to service principals", "cell"),
              self.para(ok if self.roles_known else ko, "cell")],
-            [self.para("Microsoft Graph · sign-in activity", "cellb"),
+            [self.para("Microsoft Graph: sign-in activity", "cellb"),
              self.para("Last sign-in per service principal (servicePrincipalSignInActivities; requires "
                        "AuditLog.Read.All and Entra ID P1)", "cell"),
              self.para(ok if self.signins_known else ko, "cell")],
             [self.para("Azure Resource Manager", "cellb"),
              self.para("Role assignments to service principals and managed identities across subscriptions",
-                       "cell"), self.para(ok if self.azure_known else ko, "cell")],
+                       "cell"), self.para(ko if not self.azure_known else "Partly read"
+                                         if "azure_role_assignments" in self.partial else ok, "cell")],
         ]
         w = CONTENT_W
         out.append(self.data_table(["Source", "What it provides", "Status"], src_rows, [w * 0.28, w * 0.54, w * 0.18]))
@@ -1204,28 +1531,27 @@ class _Report:
         out.append(self.para("Checks performed", "h2"))
         evaluated = set(md.rules_evaluated)
         hits = Counter(f.rule_id for f in self.p.findings)
-        chains_partial = any(w.startswith(CHAINS_NOT_SEARCHED) for w in md.collection_warnings)
         rule_rows = []
         for r in RULES:
             if r.rule_id in evaluated:
-                status = (f"<font color='{_hex(SEV_COLOR[Severity.CRITICAL])}'><b>{hits[r.rule_id]} finding"
-                          f"{'s' if hits[r.rule_id] != 1 else ''}</b></font>" if hits[r.rule_id]
+                status = (f"<b>{_plural(hits[r.rule_id], 'finding')}</b>" if hits[r.rule_id]
                           else f"<font color='{_hex(MUTED)}'>None found, not all read</font>"
-                          if chains_partial and r.category is FindingCategory.ATTACK_CHAIN
-                          else "<font color='#079455'><b>Pass</b></font>")
+                          if not self.read_in_full(r)
+                          else "Pass")
             else:
                 status = f"<font color='{_hex(MUTED)}'>{_t(REQUIREMENT_LABEL.get(r.requires or '', 'Skipped'))}</font>"
             rule_rows.append([
-                self.para(_t(r.rule_id), "cellb"), self.para(CATEGORY_LABEL[r.category], "cell"),
+                self.para(_t(r.rule_id), "mono"), self.para(CATEGORY_LABEL[r.category], "cell"),
                 self.para(_t(r.title), "cell"),
                 self.para("<br/>".join(_t(c) for c in r.owasp) if r.owasp else f"<font color='{_hex(MUTED)}'>None</font>", "cell"),
                 self.para(status, "cell"),
             ])
         out.append(self.data_table(["Rule", "Category", "Check", "OWASP", "Result"], rule_rows,
                                    [w * 0.16, w * 0.21, w * 0.29, w * 0.14, w * 0.20]))
+        out.append(Spacer(1, 5))
         out.append(self.para(
-            f"OWASP codes refer to the <link href='{owasp.NHI_URL}' color='{_hex(NAVY_2)}'>{owasp.NHI_LIST}</link> "
-            f"(NHI1 to NHI10) and the <link href='{owasp.ASI_URL}' color='{_hex(NAVY_2)}'>{owasp.ASI_LIST}</link> "
+            f"OWASP codes refer to the <link href='{owasp.NHI_URL}' color='{_hex(INK)}'>{owasp.NHI_LIST}</link> "
+            f"(NHI1 to NHI10) and the <link href='{owasp.ASI_URL}' color='{_hex(INK)}'>{owasp.ASI_LIST}</link> "
             "(ASI01 to ASI10). A check names an entry only when each of its findings is an instance of that risk; "
             "agentic entries are named only by checks on AI agents and AI accounts. None means that no entry "
             "describes the risk, not that the check is less important.", "small"))
@@ -1242,18 +1568,17 @@ class _Report:
         ))
         out.append(self.para("Severity and priority", "h2"))
         sev_rows = [
-            [self.badge(Severity.CRITICAL), self.para("P1 · immediately", "cellb"),
+            [SeverityChip(Severity.CRITICAL), self.para("P1, immediately", "cellb"),
              self.para("Direct path to tenant or Azure takeover, data exfiltration by an AI agent, or a likely "
                        "persistence mechanism.", "cell")],
-            [self.badge(Severity.HIGH), self.para("P2 · within 30 days", "cellb"),
+            [SeverityChip(Severity.HIGH), self.para("P2, within 30 days", "cellb"),
              self.para("Tenant-wide data access, privileged roles, or weaknesses on privileged identities.", "cell")],
-            [self.badge(Severity.MEDIUM), self.para("P3 · within 90 days", "cellb"),
+            [SeverityChip(Severity.MEDIUM), self.para("P3, within 90 days", "cellb"),
              self.para("Hygiene gaps that enlarge the attack surface or slow incident response.", "cell")],
-            [self.badge(Severity.LOW), self.para("P4 · next review", "cellb"),
+            [SeverityChip(Severity.LOW), self.para("P4, next review", "cellb"),
              self.para("Housekeeping and operational risk.", "cell")],
         ]
-        out.append(self.data_table(["Severity", "Priority", "Meaning"], sev_rows, [w * 0.17, w * 0.23, w * 0.60],
-                                   zebra=False))
+        out.append(self.data_table(["Severity", "Priority", "Meaning"], sev_rows, [w * 0.17, w * 0.23, w * 0.60]))
         out.append(self.para("Limitations", "h2"))
         for text in (
             "This is a point-in-time assessment; identities and permissions change continuously.",
@@ -1285,7 +1610,7 @@ class _Report:
             out.append(self.para(f"• {_t(text)}", "bullet"))
         out.append(Spacer(1, 10))
         out.append(self.para(
-            f"Generated by zetah-scanner {__version__} on {_date(self.generated, with_time=True)} · "
+            f"Generated by zetah-scanner {__version__} on {_date(self.generated, with_time=True)}, "
             f"scan {md.scan_id}", "tiny"))
         return out
 
@@ -1295,7 +1620,7 @@ class _Report:
         doc = _Doc(
             str(path), pagesize=A4,
             leftMargin=MARGIN, rightMargin=MARGIN, topMargin=18 * mm, bottomMargin=18 * mm,
-            title=f"NHI Security Assessment - {self.org}",
+            title=f"NHI Security Assessment - {_plain(self.org)}",
             author="zetah-scanner (Zetah)",
             subject=f"Non-human identity security assessment, scan {self.md.scan_id}",
             creator=f"zetah-scanner {__version__}",

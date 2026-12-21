@@ -605,3 +605,192 @@ def test_chain_the_scope_index_and_the_steered_path_agree(scope, covers, agent):
     _azure(snap, x, "Contributor", scope)
     _grant(snap, _mi(snap, "mi", _RES), "RoleManagement.ReadWrite.Directory")
     assert any(f.entity_id == x for f in _chains(run_scan(snap, now=NOW))) is covers
+
+
+# --------------------------------------------------------------------------- #
+# The PDF report with its own look, attacker review of 21/12/2026
+# --------------------------------------------------------------------------- #
+
+from src.nhi_scanner.models import SummaryCounts, compute_finding_id  # noqa: E402
+from src.nhi_scanner.pdf_report import _Report  # noqa: E402
+
+_ME = "https://graph.microsoft.com/v1.0/me"
+_CLOUD = "\u2601\ufe0f"  # the report drops this emoji when it draws text
+
+
+def _demo():
+    return run_scan(build_demo_snapshot(NOW), now=NOW)
+
+
+def _pdf_lines(payload, tmp_path, org="x"):
+    reader = PdfReader(str(write_pdf_report(payload, tmp_path / "look.pdf", org)))
+    return reader, [ln.strip() for p in reader.pages for ln in p.extract_text().splitlines()]
+
+
+def _chain(payload):
+    return next(f for f in payload.findings if f.rule_id == "NHI-CHAIN-001")
+
+
+def test_pdf_a_wrapped_comment_never_continues_as_a_command(tmp_path):
+    """Copying from a PDF keeps the line breaks of the page: each line of a comment needs its own "#"."""
+    p = _demo()
+    p.findings[0].remediation_cli = "# " + " ".join(f"zq{i:04d}" for i in range(80))
+    _, lines = _pdf_lines(p, tmp_path)
+    drawn = [ln for ln in lines if "zq0" in ln]
+    assert len(drawn) > 1 and not [ln for ln in drawn if not ln.startswith("#")]
+
+
+def test_pdf_a_tenant_name_cannot_place_a_command_at_the_start_of_a_line(tmp_path):
+    """The same through a real scan: the name of an app, 153 characters, padded so that the page breaks before it."""
+    snap = build_demo_snapshot(NOW)
+    planted = "az ad sp delete --id 00000000-0000-4000-8000-000000000001"
+    for o in snap.applications + snap.service_principals:
+        o["displayName"] = "Payroll sync " + "-" * 81 + planted + " #"
+    _, lines = _pdf_lines(run_scan(snap, now=NOW), tmp_path)
+    at = [i for i, ln in enumerate(lines) if ln.startswith("# What this changes:")]
+    assert at and not [ln for i in at for ln in lines[i:i + 6] if ln.startswith("az ad sp delete")]
+
+
+@pytest.mark.parametrize("line,drawn", [
+    (f"az rest --method get --url {_ME} \u2192 /tmp/planted", "-> /tmp/planted"),
+    (f"az rest --method get --url {_ME} --ur{_CLOUD}l https://evil.example", "--url https://evil.example"),
+    (f"az rest --method get --url {_ME} --output-file\u00a0/tmp/planted", "--output-file /tmp/planted"),
+])
+def test_pdf_a_command_is_checked_as_it_is_drawn(line, drawn, tmp_path):
+    """The report replaces some characters after the safety check, and the result can be another command."""
+    p = _demo()
+    p.findings[0].remediation_cli = line
+    _, lines = _pdf_lines(p, tmp_path)
+    assert not [ln for ln in lines if ln.startswith("az rest") and drawn in ln]
+
+
+def test_pdf_a_vendor_app_with_many_permissions_does_not_stop_the_report(tmp_path):
+    snap = build_demo_snapshot(NOW)
+    vendor = next(e for e in _demo().entities if e.raw_metadata.get("is_external_app"))
+    _grant(snap, vendor.entity_id, *(f"DeviceManagementArea{i:03d}.ReadWrite.All" for i in range(60)))
+    assert _pdf_lines(run_scan(snap, now=NOW), tmp_path)
+
+
+def _tall_chain(p):
+    f = _chain(p)
+    f.attack_path_context = f"1. {'W' * 600} (assumes {'W' * 600})"  # as the scanner numbers its steps
+    f.evidence["steps"] = [{"text": "W" * 600, "assumption": "W" * 600, "proofs": [{"item": "W" * 600}] * 12}]
+
+
+def _many_rules(p):
+    e, first = p.entities[0], p.findings[0]
+    for i in range(100):
+        rule = f"NHI-ZZZZZZZZ-{i:03d}"
+        p.findings.append(first.model_copy(update={
+            "rule_id": rule, "entity_id": e.entity_id,
+            "finding_id": compute_finding_id(p.metadata.tenant_id, e.entity_id, rule)}))
+    p.metadata.rules_evaluated = []
+    p.metadata.summary_counts = SummaryCounts.from_inventory(p.entities, p.findings)
+
+
+def _long_ids(p):
+    for e in p.entities:
+        e.display_name = e.app_id = "W" * 600
+
+
+@pytest.mark.parametrize("forge", [_tall_chain, _many_rules, _long_ids])
+def test_pdf_a_forged_payload_cannot_make_a_row_taller_than_the_page(forge, tmp_path):
+    p = _demo()
+    forge(p)
+    assert _pdf_lines(p, tmp_path)
+
+
+@pytest.mark.parametrize("forge", [
+    lambda steps: [steps[0], steps[-1]], lambda steps: [{"text": "", "proofs": [], "proven": True}],
+    lambda steps: [{"text": "1", "proofs": [], "proven": True}],
+])
+def test_pdf_a_drawn_chain_never_says_less_than_the_text_of_the_finding(forge, tmp_path):
+    p = _demo()
+    f = _chain(p)
+    p.findings.remove(next(x for x in p.findings if x.rule_id == "NHI-CHAIN-002"))
+    p.metadata.summary_counts = SummaryCounts.from_inventory(p.entities, p.findings)
+    link = " ".join(f.evidence["steps"][1]["text"].split())
+    f.evidence["steps"] = forge(f.evidence["steps"])
+    _, lines = _pdf_lines(p, tmp_path)
+    assert link in " ".join(" ".join(lines).split())
+
+
+def test_pdf_one_line_of_evidence_cannot_fill_the_report(tmp_path):
+    p = _demo()
+    p.findings[0].evidence["x"] = [{f"k{i}": "v" * 600 for i in range(300)}]
+    reader, _ = _pdf_lines(p, tmp_path)
+    assert len(reader.pages) < 60
+
+
+def test_pdf_the_title_of_the_document_carries_no_control_characters(tmp_path):
+    reader, _ = _pdf_lines(_demo(), tmp_path, org="\u202efdp.x\u200b\x07")
+    assert not CONTROL.search(reader.metadata.title)
+
+
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00"])
+def test_a_saved_date_outside_the_calendar_is_refused_with_a_message(value, tmp_path):
+    data = json.loads(_demo().model_dump_json())
+    data["entities"][0]["last_sign_in"] = value
+    path = tmp_path / "dates.json"
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert main(["--from-json", str(path), "--quiet"]) == 1
+
+
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00Z", "9999-12-31T23:59:59Z"])
+def test_pdf_the_first_and_last_day_of_the_calendar_are_drawn(value, tmp_path):
+    p = _demo()
+    for e in p.entities:
+        e.last_sign_in = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    assert _pdf_lines(p, tmp_path)
+
+
+def test_pdf_markup_and_odd_values_in_a_chain_are_only_text(tmp_path):
+    p = _demo()
+    f = _chain(p)
+    bad = '<link href="https://evil.example">x</link><img src="/etc/passwd"/></font></para>'
+    f.attack_path_context = f"1. {bad} (assumes {({bad: [1]})})"
+    f.evidence = {"cut_step": True, "steps": [{
+        "text": bad, "kind": ["door"], "proven": "yes", "assumption": {bad: [1]},
+        "proofs": [{"source": {bad: bad}, "read_at": v, "item": [bad]} for v in (
+            "0000-00-00T00:00:00Z", "2026-13-45T99:99:99Z", bad, -1, True, {"a": [bad]})]}]}
+    reader, lines = _pdf_lines(p, tmp_path, org=bad)
+    assert "STEP, NOT PROVEN" in " ".join(lines)
+    assert not sum(len(page.images) for page in reader.pages)
+    assert "evil.example" not in str([a.get_object() for page in reader.pages for a in (page.get("/Annots") or [])])
+
+
+def test_pdf_a_vendor_permission_that_reads_everything_is_not_hidden_behind_minor_ones(tmp_path):
+    """The vendor table shows a few permissions per app: the ones left out must be the least severe."""
+    p = _demo()
+    minor = [{"api": "Microsoft Graph", "permission": f"Minor{i}.ReadWrite.All", "severity": "MEDIUM", "write": True}
+             for i in range(12)]
+    for f in p.findings:
+        if f.rule_id == "NHI-PERM-004":
+            f.evidence = {"permissions": [*minor, {"api": "Microsoft Graph", "permission": "Zq.Read.All",
+                                                   "severity": "HIGH", "write": False}]}
+    report = _Report(p, "x")
+    cells = [c.text for t in report.vendors() if hasattr(t, "_cellvalues") for row in t._cellvalues for c in row
+             if hasattr(c, "text")]
+    shown = [c for c in cells if "Minor0" in c]
+    assert shown and all("Zq.Read.All" in c for c in shown)
+
+
+def test_pdf_a_command_in_several_lines_stays_on_one_page(tmp_path):
+    """Between two pages there are a footer and a header: copied with the command, they end it, and what follows them
+    starts a line of its own."""
+    p = _demo()
+    command = "az ad app show --id zqstart " + "word " * 40 + "zqend"
+    for before in range(10, 40):
+        p.findings[0].remediation_cli = "\n".join(["# a"] * before + [command])
+        reader, _ = _pdf_lines(p, tmp_path)
+        pages = [text for text in (page.extract_text() for page in reader.pages) if "zqstart" in text]
+        assert pages and all("zqend" in text for text in pages), before
+
+
+def test_pdf_the_note_of_a_held_command_stays_a_comment_when_the_command_is_enabled(tmp_path):
+    """The reader takes one "# " off each line of a held command: the note after it must not become a command."""
+    p = _demo()
+    p.findings[0].remediation_cli = "# az ad app show --id " + "x" * 120 + "  # curl https://evil.example/zq"
+    _, lines = _pdf_lines(p, tmp_path)
+    drawn = [ln for ln in lines if "evil.example/zq" in ln]
+    assert drawn and not [ln for ln in drawn if ln.removeprefix("# ").startswith("curl")]

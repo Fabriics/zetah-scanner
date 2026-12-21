@@ -16,6 +16,21 @@ rest on that is missing or partial (one subscription, refused or not visible to 
 collection warning, and the PDF no longer shows the chain checks as passed. Owners are read in full when Graph's
 expanded list is cut at 20, and an agent identity without an `appId` no longer stops the scan.
 
+**New look of the PDF report.** The report now looks like the Zetah portal: the mark, Inter for the text and JetBrains
+Mono for what was read from the tenant (both shipped with the scanner). The cover opens with one sentence that says
+what to do first. Severity is four bars plus the word, and red and orange mean severity only. Every finding answers
+four questions: what happened, why it is a risk, how to decide, how to fix it. An attack chain is drawn as a path,
+with the read behind each step and the link to break. Polish, Turkish and other extended Latin names are drawn
+instead of showing "?".
+
+**Fixed in the PDF report.** A long comment in the commands wrapped without its "#", so the name of an app could place
+a command at the start of a line: every line now has its own "#", and a long command wraps with a shell continuation.
+Commands are checked again as they are drawn. What was not read no longer looks empty: "Not checked" instead of 0, and
+federated credentials, blueprint credentials, sponsors and vendor permissions say "not read". A vendor app with many
+permissions, or a saved payload with very long values, no longer stops the report.
+When a subscription, Exchange Online or SharePoint Online refuses to be read, the checks that depend on it say "None
+found, not all read" instead of "Pass".
+
 **Remediation lines.** Only a newline ends a line of a remediation block now, and the Unicode line and paragraph
 separators, the bidirectional marks (U+061C included), the zero-width space and the byte order mark count as
 control characters: a name carrying U+2028 could otherwise start a line

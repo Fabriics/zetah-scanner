@@ -19,6 +19,25 @@ AGENT_ID_UNREADABLE = "Entra Agent ID identities not read"
 # of those reads (chains.not_read). Readers of the payload rely on it: "no chain found" is then not "no chain".
 CHAINS_NOT_SEARCHED = "Attack chains not fully searched, reads missing or partial: "
 
+
+# How the warnings of the collector start: the only trace of a missing read when the chain rules did not run
+_PARTIAL_WARNINGS = {
+    "Azure RBAC not read for": "azure_role_assignments",
+    "AI accounts not read for": "ai_accounts",
+    AGENT_ID_UNREADABLE: "agent_identities",
+    "Sponsors of Entra Agent ID identities not readable": "sponsors",
+    "Federated credentials of app registrations not read": "app_federated_credentials",
+    "Federated credentials of managed identities not read": "mi_federated_credentials",
+    "Managed identity federated credentials not read": "mi_federated_credentials",
+}
+
+
+def partial_reads(warnings: list[str]) -> set[str]:
+    """Which reads a scan could not finish, from the warnings of its payload: a report works on saved scans too."""
+    out = {key.strip() for w in warnings if w.startswith(CHAINS_NOT_SEARCHED)
+           for key in w[len(CHAINS_NOT_SEARCHED):].rstrip(".").split(",")}
+    return out | {key for w in warnings for start, key in _PARTIAL_WARNINGS.items() if w.startswith(start)}
+
 # APIs besides Microsoft Graph whose application permissions are read: appId -> display name. An application
 # permission on one of them reaches every mailbox or every site, like a Graph one.
 EXCHANGE_ONLINE_APP_ID = "00000002-0000-0ff1-ce00-000000000000"

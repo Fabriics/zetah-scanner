@@ -252,7 +252,7 @@ def test_the_pdf_highlights_writes_per_vendor(tmp_path):
     out = write_pdf_report(run_scan(_demo(), now=NOW), tmp_path / "r.pdf")
     text = " ".join(" ".join(p.extract_text() for p in PdfReader(str(out)).pages).split())
     assert "Third-party apps by vendor" in text
-    assert "Acme Backup Inc. · 2 app(s) · HIGH" in text
+    assert "Acme Backup Inc., 2 app(s)" in text
     assert "Sites.FullControl.All (write)" in text and "full_access_as_app (write)" in text
     assert "Publisher tenant " + ACME in text
 
