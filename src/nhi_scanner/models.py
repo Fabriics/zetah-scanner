@@ -78,6 +78,8 @@ class FindingCategory(str, Enum):
     EXCESSIVE_GRAPH_PERMISSIONS = "excessive_graph_permissions"
     AZURE_RBAC_PRIVILEGE = "azure_rbac_privilege"
     AI_AGENT_GOVERNANCE = "ai_agent_governance"
+    # a path across identities, from a door an attacker can open to takeover or tenant-wide data
+    ATTACK_CHAIN = "attack_chain"
 
 
 class SeverityCounts(_Contract):

@@ -101,6 +101,7 @@ CATEGORY_LABEL = {
     FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS: "Excessive Entra / Graph privilege",
     FindingCategory.AZURE_RBAC_PRIVILEGE: "Azure RBAC privilege",
     FindingCategory.AI_AGENT_GOVERNANCE: "AI agent governance",
+    FindingCategory.ATTACK_CHAIN: "Attack chains",
 }
 CATEGORY_RECOMMENDATION = {
     FindingCategory.SECRET_HYGIENE: (
@@ -123,6 +124,10 @@ CATEGORY_RECOMMENDATION = {
     FindingCategory.AI_AGENT_GOVERNANCE: (
         "Govern AI agents like privileged users. Every agent needs an accountable owner, delegated or scoped "
         "permissions, no path from data access to external egress, and secretless authentication."
+    ),
+    FindingCategory.ATTACK_CHAIN: (
+        "Break the paths between identities. Remove the link where one identity can act as another, check what that "
+        "identity loses, and scan again: other links can join the same identities."
     ),
 }
 REQUIREMENT_LABEL = {
@@ -253,7 +258,11 @@ def _evidence_lines(evidence: dict[str, Any]) -> list[str]:
         if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
             lines.append(label)
             for item in value:
-                pairs = " · ".join(f"{_t(_humanize_key(k))}: {_t(_fmt_scalar(v))}" for k, v in item.items())
+                pairs = "; ".join(
+                    f"{_t(_humanize_key(k))}: "
+                    + (_t("; ".join(", ".join(str(x) for x in d.values()) for d in v))  # nested reads, e.g. a chain's proofs
+                       if isinstance(v, list) and v and all(isinstance(d, dict) for d in v) else _t(_fmt_scalar(v)))
+                    for k, v in item.items())
                 lines.append(f"&nbsp;&nbsp;&nbsp;• {pairs}")
         elif isinstance(value, list):
             lines.append(f"{label} {_t(', '.join(_fmt_scalar(v) for v in value)) or '-'}")
@@ -686,7 +695,8 @@ class _Report:
         else:
             out.append(self.para("No findings were raised in this assessment."))
 
-        recs = self.recommendations()
+        # the five categories that weigh most: the summary is one page, and the risk overview lists every category
+        recs = self.recommendations()[:5]
         if recs:
             out.append(CondPageBreak(50 * mm))
             out.append(self.para("Strategic recommendations", "h2"))
@@ -1008,7 +1018,8 @@ class _Report:
                 "small",
             )
             attack = Table(
-                [[self.para(f"<b>Attack path.</b> {_t(f.attack_path_context, MAX_PARAGRAPH)}", "cell")]],
+                [[self.para(f"<b>Attack path.</b> {_t(f.attack_path_context, MAX_PARAGRAPH).replace(chr(10), '<br/>')}",
+                            "cell")]],
                 colWidths=[CONTENT_W],
                 style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), PANEL),
                                   ("LINEBEFORE", (0, 0), (0, -1), 2, NAVY_2),

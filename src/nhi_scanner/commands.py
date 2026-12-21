@@ -22,7 +22,9 @@ from typing import Optional
 
 from requests.compat import urlsplit  # the read-only test bans urllib imports
 
-CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
+# C0 and C1 controls, plus the Unicode line and paragraph separators (str.splitlines breaks there, and so may a
+# terminal) and the bidirectional marks that make a line read differently from what it runs.
+CONTROL = re.compile("[\x00-\x1f\x7f-\x9f\u2028\u2029\u200e\u200f\u202a-\u202e\u2066-\u2069\u061c\u200b\ufeff]")
 BLOCKED = "# [blocked: unsafe value from the tenant] "
 
 _COMMANDS = (("ad", "app"), ("ad", "sp"), ("role", "assignment"), ("rest",))
@@ -84,7 +86,7 @@ def is_safe_live(line: str) -> bool:
 def safe_remediation(text: str) -> str:
     """Comments may quote tenant data but lose control characters; runnable lines must pass ``is_safe_live``."""
     out = []
-    for line in text.splitlines():
+    for line in text.split("\n"):  # only a newline ends a line: every other separator is a control character here
         if line.startswith("#") or not line.strip():
             out.append(CONTROL.sub("?", line))
         elif is_safe_live(line):

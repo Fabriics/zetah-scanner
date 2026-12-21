@@ -52,7 +52,7 @@ MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
 _OWNER_EXPAND = "owners($select=id,userPrincipalName,displayName,accountEnabled)"
 _APP_SELECT = (
     "id,appId,displayName,createdDateTime,signInAudience,tags,publisherDomain,"
-    "passwordCredentials,keyCredentials,description,notes"
+    "passwordCredentials,keyCredentials,servicePrincipalLockConfiguration,description,notes"
 )
 _SP_SELECT = (
     "id,appId,displayName,servicePrincipalType,accountEnabled,appOwnerOrganizationId,"
@@ -61,7 +61,8 @@ _SP_SELECT = (
 )
 # The 0.1 reads, without owner account status, description and notes. Used only if Graph refuses the full ones.
 _OWNER_EXPAND_BASIC = "owners($select=id,userPrincipalName,displayName)"
-_APP_SELECT_BASIC = _APP_SELECT.removesuffix(",description,notes")
+# the fallback asks only for what every Graph cloud returns, so the lock is left out too (its links become possible)
+_APP_SELECT_BASIC = _APP_SELECT.removesuffix(",description,notes").replace(",servicePrincipalLockConfiguration", "")
 _SP_SELECT_BASIC = _SP_SELECT.removesuffix(",description,notes")
 
 
@@ -644,6 +645,8 @@ def _collect_azure_rbac(arm: _Http, warnings: list[str]) -> list[dict[str, Any]]
                 "principalId": props["principalId"],
                 "roleName": role_names.get(def_guid, def_guid),
                 "scope": props["scope"],
+                # None when the assignment has no condition; a condition can narrow which roles it may grant
+                "condition": props.get("condition"),
             }
     if subs and unreadable == len(subs):
         raise CollectionError("no subscription could be read")

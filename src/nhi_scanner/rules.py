@@ -152,6 +152,8 @@ class RuleConfig:
     dormant_days: int = 90
     max_secret_lifetime_days: int = 365
     expiring_soon_days: int = 30
+    # attack chains: most identities a chain may pass through after its door (NHI-CHAIN-001, NHI-CHAIN-002)
+    chain_max_hops: int = 3
 
 
 # --------------------------------------------------------------------------- #
@@ -178,6 +180,7 @@ class RuleContext:
     admin_users: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     msgraph_sp_id: Optional[str] = None
     arm_sp_id: Optional[str] = None
+    cache: dict[str, Any] = field(default_factory=dict)  # work shared by several rules, such as the attack chains
 
     def finding(self, entity: NHIEntity, rule_id: str, **fields: Any) -> SecurityFinding:
         if "remediation_cli" in fields:
@@ -700,8 +703,8 @@ _ESCALATE = {Severity.HIGH: Severity.CRITICAL, Severity.MEDIUM: Severity.HIGH}
 def github_subject_risk(subject: Optional[str]) -> Optional[tuple[Severity, str]]:
     """How broadly a GitHub Actions federated credential admits workflows; None when it is bound to main/master."""
     if not subject:
-        return Severity.HIGH, ("flexible credential: Graph v1.0 does not return its matching expression, so the "
-                               "repositories and branches it admits are unknown")
+        return Severity.HIGH, ("flexible credential: Graph v1.0 and the stable Azure Resource Manager API do not "
+                               "return its matching expression, so the repositories and branches it admits are unknown")
     m = _GITHUB_SUBJECT.match(subject)
     if not m:
         return Severity.MEDIUM, "custom subject format: check which workflows it admits"
@@ -1689,3 +1692,7 @@ def agent_persistent_delegated_access(ctx: RuleContext) -> list[SecurityFinding]
                                        orphaned=entity.is_orphaned, admin_consenters=admins),
         ))
     return out
+
+
+# Attack chains join the facts above across identities; their rules register on import, after every other rule.
+from . import chains  # noqa: E402,F401

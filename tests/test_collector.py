@@ -312,6 +312,11 @@ def test_a_lasting_network_failure_is_a_collection_error(monkeypatch):
 # Identity record inputs (contract version 2)
 # --------------------------------------------------------------------------- #
 
+def test_the_app_instance_lock_is_read_except_in_the_fallback():
+    assert "servicePrincipalLockConfiguration" in collector._APP_SELECT.split(",")
+    assert "servicePrincipalLockConfiguration" not in collector._APP_SELECT_BASIC.split(",")
+
+
 def test_owners_are_read_with_their_account_status_and_profiles_with_description():
     assert "accountEnabled" in collector._OWNER_EXPAND
     assert "accountEnabled" in collector._SPONSOR_SELECT

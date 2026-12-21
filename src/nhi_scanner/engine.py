@@ -9,7 +9,7 @@ from typing import Optional
 from pydantic import BaseModel
 
 from .inventory import build_inventory
-from .models import CONTRACT_VERSION, ScanMetadata, SecurityFinding, Severity, SummaryCounts, ZetahScanPayload
+from .models import CONTRACT_VERSION, FindingCategory, ScanMetadata, SecurityFinding, Severity, SummaryCounts, ZetahScanPayload
 from .rules import RuleConfig, build_context, run_rules
 from .snapshot import TenantSnapshot
 
@@ -32,6 +32,8 @@ CRITICAL_CEILING = 74
 
 
 def hygiene_score(findings: list[SecurityFinding]) -> int:
+    # An attack chain joins findings the score already counts: counting it again would charge the same risk twice.
+    findings = [f for f in findings if getattr(f, "category", None) is not FindingCategory.ATTACK_CHAIN]
     penalty = 0.0
     for sev, (each, cap) in SCORE_PENALTIES.items():
         x = each * sum(f.severity is sev for f in findings)

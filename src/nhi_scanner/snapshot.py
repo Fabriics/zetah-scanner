@@ -91,7 +91,8 @@ class TenantSnapshot:
     # sign-in report could not be read; dormancy rules are then skipped.
     signin_activity: Optional[dict[str, Optional[datetime]]]
     # Flattened ARM role assignments to service principals:
-    # {"id", "principalId", "roleName", "scope"}. None when Azure was not scanned.
+    # {"id", "principalId", "roleName", "scope", "condition"}: "condition" is None when the assignment has none, and
+    # missing in snapshots older than 21/12/2026. None when Azure was not scanned.
     azure_role_assignments: Optional[list[dict[str, Any]]]
     warnings: list[str] = field(default_factory=list)
     # SRC_* -> when that read finished. Sources missing here fall back to ``collected_at``.
