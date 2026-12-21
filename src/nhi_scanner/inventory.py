@@ -106,7 +106,8 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
         if first_party and not has_sp_creds:
             continue
         app = apps_by_app_id.get(sp.get("appId"))
-        sps_by_app_id[sp["appId"]] = sp
+        if sp.get("appId"):  # Graph does not document it on an agent identity: one without it must not stop the scan
+            sps_by_app_id[sp["appId"]] = sp
 
         sp_type = sp.get("servicePrincipalType") or "Application"
         signals = agent_signals(sp, app)

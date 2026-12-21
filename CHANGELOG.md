@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+**Attack chains (T-46).** NHI-CHAIN-001 and NHI-CHAIN-002 follow an attacker from a door to tenant takeover, Azure
+subscription takeover or tenant-wide data, across identities: a mail or document an AI agent reads, a GitHub Actions
+workflow a loose federated credential trusts, a breach at an app's vendor, or a leaked client secret; then ownership
+with `Application.ReadWrite.OwnedBy`, or Owner, Contributor or User Access Administrator over the resource of a
+managed identity that runs code (or any user-assigned one). Facts plus rules, searched backwards from each goal, with
+Azure links found through an index of role scopes: a 100,000-identity scan takes the same time and memory as before.
+Every step cites its read and its time; a step resting on what is not read makes the chain "possible", one severity
+lower. The finding names the first link and what removing it takes away, with the command held. New category
+`attack_chain` in the payload; chains do not change the hygiene score. The collector also reads each app's
+`servicePrincipalLockConfiguration`. The PDF summary keeps its five weightiest recommendations. A read the chains
+rest on that is missing or partial (one subscription, refused or not visible to the scanner, one API) is named in a
+collection warning, and the PDF no longer shows the chain checks as passed. Owners are read in full when Graph's
+expanded list is cut at 20, and an agent identity without an `appId` no longer stops the scan.
+
+**Remediation lines.** Only a newline ends a line of a remediation block now, and the Unicode line and paragraph
+separators, the bidirectional marks (U+061C included), the zero-width space and the byte order mark count as
+control characters: a name carrying U+2028 could otherwise start a line
+that passed the allowlist.
+
 **Large tenants (T-14).** `--demo --demo-size N` generates a synthetic tenant of about N identities. On 100,000
 identities the full scan (rules, JSON, PDF) takes about 30 seconds with a peak of about 2 GB on a laptop, down from
 over 6 GB: the payload is re-validated one part at a time and written to disk in parts, byte for byte as before. The

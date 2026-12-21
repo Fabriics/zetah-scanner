@@ -42,6 +42,7 @@ from .models import EntityType, FindingCategory, NHIEntity, SectionStatus, Secur
 from .readiness import agent_readiness
 from .commands import safe_remediation
 from .rules import RULES
+from .snapshot import CHAINS_NOT_SEARCHED
 from .vendors import Vendor, summary_line, vendor_view
 
 # --------------------------------------------------------------------------- #
@@ -101,6 +102,7 @@ CATEGORY_LABEL = {
     FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS: "Excessive Entra / Graph privilege",
     FindingCategory.AZURE_RBAC_PRIVILEGE: "Azure RBAC privilege",
     FindingCategory.AI_AGENT_GOVERNANCE: "AI agent governance",
+    FindingCategory.ATTACK_CHAIN: "Attack chains",
 }
 CATEGORY_RECOMMENDATION = {
     FindingCategory.SECRET_HYGIENE: (
@@ -123,6 +125,10 @@ CATEGORY_RECOMMENDATION = {
     FindingCategory.AI_AGENT_GOVERNANCE: (
         "Govern AI agents like privileged users. Every agent needs an accountable owner, delegated or scoped "
         "permissions, no path from data access to external egress, and secretless authentication."
+    ),
+    FindingCategory.ATTACK_CHAIN: (
+        "Break the paths between identities. Remove the link where one identity can act as another, check what that "
+        "identity loses, and scan again: other links can join the same identities."
     ),
 }
 REQUIREMENT_LABEL = {
@@ -253,7 +259,11 @@ def _evidence_lines(evidence: dict[str, Any]) -> list[str]:
         if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
             lines.append(label)
             for item in value:
-                pairs = " · ".join(f"{_t(_humanize_key(k))}: {_t(_fmt_scalar(v))}" for k, v in item.items())
+                pairs = "; ".join(
+                    f"{_t(_humanize_key(k))}: "
+                    + (_t("; ".join(", ".join(str(x) for x in d.values()) for d in v))  # nested reads, e.g. a chain's proofs
+                       if isinstance(v, list) and v and all(isinstance(d, dict) for d in v) else _t(_fmt_scalar(v)))
+                    for k, v in item.items())
                 lines.append(f"&nbsp;&nbsp;&nbsp;• {pairs}")
         elif isinstance(value, list):
             lines.append(f"{label} {_t(', '.join(_fmt_scalar(v) for v in value)) or '-'}")
@@ -686,7 +696,8 @@ class _Report:
         else:
             out.append(self.para("No findings were raised in this assessment."))
 
-        recs = self.recommendations()
+        # the five categories that weigh most: the summary is one page, and the risk overview lists every category
+        recs = self.recommendations()[:5]
         if recs:
             out.append(CondPageBreak(50 * mm))
             out.append(self.para("Strategic recommendations", "h2"))
@@ -1008,7 +1019,8 @@ class _Report:
                 "small",
             )
             attack = Table(
-                [[self.para(f"<b>Attack path.</b> {_t(f.attack_path_context, MAX_PARAGRAPH)}", "cell")]],
+                [[self.para(f"<b>Attack path.</b> {_t(f.attack_path_context, MAX_PARAGRAPH).replace(chr(10), '<br/>')}",
+                            "cell")]],
                 colWidths=[CONTENT_W],
                 style=TableStyle([("BACKGROUND", (0, 0), (-1, -1), PANEL),
                                   ("LINEBEFORE", (0, 0), (0, -1), 2, NAVY_2),
@@ -1192,11 +1204,14 @@ class _Report:
         out.append(self.para("Checks performed", "h2"))
         evaluated = set(md.rules_evaluated)
         hits = Counter(f.rule_id for f in self.p.findings)
+        chains_partial = any(w.startswith(CHAINS_NOT_SEARCHED) for w in md.collection_warnings)
         rule_rows = []
         for r in RULES:
             if r.rule_id in evaluated:
                 status = (f"<font color='{_hex(SEV_COLOR[Severity.CRITICAL])}'><b>{hits[r.rule_id]} finding"
                           f"{'s' if hits[r.rule_id] != 1 else ''}</b></font>" if hits[r.rule_id]
+                          else f"<font color='{_hex(MUTED)}'>None found, not all read</font>"
+                          if chains_partial and r.category is FindingCategory.ATTACK_CHAIN
                           else "<font color='#079455'><b>Pass</b></font>")
             else:
                 status = f"<font color='{_hex(MUTED)}'>{_t(REQUIREMENT_LABEL.get(r.requires or '', 'Skipped'))}</font>"
@@ -1245,7 +1260,8 @@ class _Report:
             "A clean result covers only the checks listed in this report: it does not prove that an identity is "
             "harmless.",
             "Application permissions are evaluated on Microsoft Graph for every identity, and on Exchange Online "
-            "and SharePoint Online for third-party apps (NHI-PERM-004). Permissions on other APIs are not read.",
+            "and SharePoint Online for third-party apps (NHI-PERM-004) and as the end of an attack chain. Permissions on "
+            "other APIs are not read. Azure is read only in the subscriptions the scanner's account can see.",
             "Entra roles held through role-assignable groups, Azure roles held through groups, and custom Azure "
             "roles equivalent to Owner or Contributor are not evaluated.",
             "AI agents are recognised from Entra Agent ID objects, agent tags and naming patterns. Naming-based "

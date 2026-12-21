@@ -49,6 +49,7 @@ def test_finding_ids_are_deterministic_across_scans(payload):
 def test_every_category_and_rule_family_is_exercised(payload):
     assert {f.category.value for f in payload.findings} == {
         "secret_hygiene", "dormant_nhi", "excessive_graph_permissions", "azure_rbac_privilege", "ai_agent_governance",
+        "attack_chain",
     }
     assert set(payload.metadata.rules_evaluated) == {f.rule_id for f in payload.findings}
 

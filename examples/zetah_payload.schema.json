@@ -695,7 +695,8 @@
         "dormant_nhi",
         "excessive_graph_permissions",
         "azure_rbac_privilege",
-        "ai_agent_governance"
+        "ai_agent_governance",
+        "attack_chain"
       ],
       "title": "FindingCategory",
       "type": "string"

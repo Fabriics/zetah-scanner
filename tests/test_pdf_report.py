@@ -206,3 +206,29 @@ def test_inventory_shows_access_and_credentials_of_every_identity(tmp_path):
     assert "Credentials managed by Azure" in text
     assert "1 owner account(s) disabled" in text
     assert "Publisher's credentials not visible here" in text
+
+
+def test_attack_chain_steps_read_as_text(demo_payload, tmp_path):
+    _, text = pdf_text(write_pdf_report(demo_payload, tmp_path / "c.pdf", "Demo Corp"))
+    assert "Attack chain:" in text
+    assert "{'source'" not in text and "'read_at'" not in text  # nested proofs are written out, not as Python
+
+
+def test_the_summary_keeps_the_five_weightiest_recommendations(demo_payload, tmp_path):
+    from src.nhi_scanner.pdf_report import _Report  # noqa: PLC0415
+
+    recs = _Report(demo_payload, "Demo Corp").recommendations()
+    reader, _ = pdf_text(write_pdf_report(demo_payload, tmp_path / "s.pdf", "Demo Corp"))
+    risk = next(reader.get_destination_page_number(o) for o in reader.outline if getattr(o, "title", "") == "Risk overview")
+    summary = " ".join(" ".join(reader.pages[i].extract_text().split()) for i in range(risk))
+    shown = [c for c, text in recs if " ".join(text.split())[:40] in summary]
+    assert len(recs) > 5 and shown == [c for c, _ in recs[:5]]
+
+
+def test_chain_checks_do_not_pass_when_a_read_was_missing(tmp_path):
+    snap = build_demo_snapshot()
+    snap.azure_role_assignments = None  # both demo chains go through Azure: none is left
+    payload = run_scan(snap)
+    assert not any(f.rule_id.startswith("NHI-CHAIN") for f in payload.findings)
+    _, text = pdf_text(write_pdf_report(payload, tmp_path / "gap.pdf"))
+    assert " ".join(text.split()).count("None found, not all read") == 2

@@ -15,6 +15,9 @@ _FRACTION = re.compile(r"(\.\d{6})\d+")
 
 # Start of the collection warning raised when Entra Agent ID identities cannot be listed.
 AGENT_ID_UNREADABLE = "Entra Agent ID identities not read"
+# Start of the warning run_scan adds when a read the attack chains rest on is missing or partial, followed by the names
+# of those reads (chains.not_read). Readers of the payload rely on it: "no chain found" is then not "no chain".
+CHAINS_NOT_SEARCHED = "Attack chains not fully searched, reads missing or partial: "
 
 # APIs besides Microsoft Graph whose application permissions are read: appId -> display name. An application
 # permission on one of them reaches every mailbox or every site, like a Graph one.
@@ -91,7 +94,8 @@ class TenantSnapshot:
     # sign-in report could not be read; dormancy rules are then skipped.
     signin_activity: Optional[dict[str, Optional[datetime]]]
     # Flattened ARM role assignments to service principals:
-    # {"id", "principalId", "roleName", "scope"}. None when Azure was not scanned.
+    # {"id", "principalId", "roleName", "scope", "condition"}: "condition" is None when the assignment has none, and
+    # missing in snapshots older than 21/12/2026. None when Azure was not scanned.
     azure_role_assignments: Optional[list[dict[str, Any]]]
     warnings: list[str] = field(default_factory=list)
     # SRC_* -> when that read finished. Sources missing here fall back to ``collected_at``.
@@ -121,6 +125,8 @@ class TenantSnapshot:
     # (service principals only), or None when that API's grants could not be read. An API whose service principal
     # is not in the tenant has an empty list: nothing can be granted on it. The whole field is None when not read.
     resource_app_role_assignments: Optional[dict[str, Optional[list[dict[str, Any]]]]] = None
+    # Reads that answered only in part (one subscription refused, the others read), by the name chains.not_read uses.
+    partial_reads: set[str] = field(default_factory=set)
     # resource appId -> appRoleId -> permission value
     resource_app_roles: dict[str, dict[str, str]] = field(default_factory=dict)
 

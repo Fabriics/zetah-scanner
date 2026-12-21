@@ -267,7 +267,7 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
     # --- Azure RBAC --------------------------------------------------------- #
     def ra(principal: str, role: str, scope: str) -> dict[str, Any]:
         return {"id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/{_id('ra', principal, role, scope)}",
-                "principalId": principal, "roleName": role, "scope": scope}
+                "principalId": principal, "roleName": role, "scope": scope, "condition": None}
 
     azure = [
         ra(ci, "Contributor", f"/subscriptions/{_SUB}"),
@@ -477,7 +477,7 @@ def build_scale_snapshot(identities: int, seed: int = 7, now: Optional[datetime]
             scope += f"/resourceGroups/rg-{rnd.randint(0, 399):03d}"
         snap.azure_role_assignments.append({
             "id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/{_id('ra', sid, role, scope)}",
-            "principalId": sid, "roleName": role, "scope": scope})
+            "principalId": sid, "roleName": role, "scope": scope, "condition": None})
     # Entra roles on a few service principals
     roles = list(snap.directory_role_definitions)
     for sid in rnd.sample(sp_ids, len(sp_ids) // 200):

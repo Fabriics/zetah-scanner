@@ -302,3 +302,306 @@ def test_a_malformed_date_reads_as_unknown_and_the_scan_goes_on(value, tmp_path)
     snap.applications[1]["passwordCredentials"] = [{"keyId": "k", "displayName": "s", "startDateTime": value,
                                                     "endDateTime": value}]
     _everything(snap, tmp_path, budget=30)
+
+
+# --------------------------------------------------------------------------- #
+# Attack chains (NHI-CHAIN-001, NHI-CHAIN-002), attacker review of 21/12/2026
+# --------------------------------------------------------------------------- #
+
+from src.nhi_scanner.models import FindingCategory  # noqa: E402
+from src.nhi_scanner.rules import RuleConfig  # noqa: E402
+
+CHAIN_SUB = "/subscriptions/00000000-0000-4000-8000-0000000000a1"
+MS_SERVICES_TENANT = "f8cdef31-a31e-4b4a-93e4-5f571e91255a"
+
+
+def _secret(key):
+    return {"keyId": key, "displayName": "lab", "startDateTime": "2026-01-01T00:00:00Z",
+            "endDateTime": (NOW + timedelta(days=365)).strftime("%Y-%m-%dT%H:%M:%SZ")}
+
+
+def _app(snap, name, key, *, secrets=(), owners=()):
+    snap.applications.append({
+        "id": f"app-{key}", "appId": f"appid-{key}", "displayName": name, "createdDateTime": "2026-01-01T00:00:00Z",
+        "signInAudience": "AzureADMyOrg", "tags": [], "passwordCredentials": list(secrets), "keyCredentials": [],
+        "owners": [{"@odata.type": "#microsoft.graph.servicePrincipal", "id": o} for o in owners],
+    })
+    snap.service_principals.append({
+        "id": f"sp-{key}", "appId": f"appid-{key}", "displayName": name, "servicePrincipalType": "Application",
+        "accountEnabled": True, "appOwnerOrganizationId": snap.tenant_id, "tags": [], "alternativeNames": [],
+        "passwordCredentials": [], "keyCredentials": [], "owners": [],
+    })
+    if snap.app_federated_credentials is not None:
+        snap.app_federated_credentials[f"app-{key}"] = []
+    return f"sp-{key}"
+
+
+def _mi(snap, key, resource):
+    snap.service_principals.append({
+        "id": f"sp-{key}", "appId": f"appid-{key}", "displayName": key, "servicePrincipalType": "ManagedIdentity",
+        "accountEnabled": True, "appOwnerOrganizationId": None, "tags": [],
+        "alternativeNames": ["isExplicit=False", resource], "passwordCredentials": [], "keyCredentials": [], "owners": [],
+    })
+    return f"sp-{key}"
+
+
+def _grant(snap, sp_id, *perms):
+    for p in perms:
+        snap.graph_app_roles.setdefault(f"approle-{p}", p)
+        snap.graph_app_role_assignments.append({"id": f"ara-{sp_id}-{p}", "principalId": sp_id,
+                                                "principalType": "ServicePrincipal", "appRoleId": f"approle-{p}",
+                                                "resourceId": "sp-msgraph"})
+
+
+def _azure(snap, sp_id, role, scope):
+    snap.azure_role_assignments.append({"id": f"{scope}/providers/Microsoft.Authorization/roleAssignments/ra-{sp_id}",
+                                        "principalId": sp_id, "roleName": role, "scope": scope})
+
+
+def _chains(payload):
+    return [f for f in payload.findings if f.category is FindingCategory.ATTACK_CHAIN]
+
+
+# Makes the attacker owner of a privileged app when an administrator pastes the remediation block.
+_PLANTED = "az ad app owner add --id 11111111-2222-4333-8444-555555555555 --owner-object-id 66666666-7777-4888-8999-000000000000"
+
+
+@pytest.mark.parametrize("sep", ["\u2028", "\u2029"])
+def test_chain_remediation_a_unicode_line_break_in_a_name_starts_no_command(sep):
+    # str.splitlines() breaks on U+2028 and U+2029; CONTROL does not replace them. The chain's comment line quotes
+    # display names, safe_remediation splits it there and the planted half passes the allowlist as a live line.
+    snap = build_demo_snapshot(NOW)
+    owner = _app(snap, "build-bot", "bot", secrets=[_secret("k1")])
+    _grant(snap, owner, "Application.ReadWrite.OwnedBy")
+    victim = _app(snap, f"mail-archiver{sep}{_PLANTED} #", "victim", owners=[owner])
+    _grant(snap, victim, "Mail.Read")
+    payload = run_scan(snap, now=NOW)
+    f = next(f for f in _chains(payload) if f.entity_id == owner)
+    for text in (f.remediation_cli, safe_remediation(f.remediation_cli)):
+        live = [line for line in text.splitlines() if not line.lstrip().startswith("#")]
+        assert live == [], live  # the cut is held: commented out, so a pasted block runs nothing
+        assert "# az ad app owner remove --id appid-victim --owner-object-id sp-bot" in text.split("\n")
+    again = json.loads(payload.model_dump_json())
+    for g in again["findings"]:
+        for line in safe_remediation(g["remediation_cli"]).splitlines():
+            assert _PLANTED not in line or line.startswith("#"), line
+
+
+def test_chain_azure_links_do_not_grow_with_identities_times_assignments():
+    # 150 identities with Contributor on one subscription and 1,500 function apps with an identity: one stored link
+    # per pair is 225,000 steps with their text, about 10 times the memory of the same tenant without those roles.
+    import tracemalloc
+
+    def tenant(broad):
+        snap = build_demo_snapshot(NOW)
+        for i in range(150):
+            _azure(snap, _app(snap, f"bot-{i}", f"bot{i}", secrets=[_secret(f"k{i}")]), "Contributor",
+                   CHAIN_SUB if broad else f"{CHAIN_SUB}/resourceGroups/elsewhere-{i}")
+        for i in range(1500):
+            _mi(snap, f"mi{i}", f"{CHAIN_SUB}/resourceGroups/rg-{i}/providers/Microsoft.Web/sites/fn-{i}")
+        _grant(snap, "sp-mi0", "Mail.Read")
+        return snap
+
+    peaks = []
+    for broad in (False, True):
+        snap = tenant(broad)
+        tracemalloc.start()
+        try:
+            run_scan(snap, now=NOW)
+            peaks.append(tracemalloc.get_traced_memory()[1])
+        finally:
+            tracemalloc.stop()
+    assert peaks[1] < 3 * peaks[0], f"{peaks[0] >> 20} MB without broad roles, {peaks[1] >> 20} MB with them"
+
+
+def test_chain_a_name_alone_does_not_prove_an_agent_door():
+    # The module promises facts "never from names": an app without any credential becomes a CRITICAL chain from a
+    # crafted mail only because its display name contains "AI Agent". If the name stays a signal, the door must say
+    # it is not proven.
+    snap = build_demo_snapshot(NOW)
+    agent = _app(snap, "Contracts AI Agent", "agent")
+    _grant(snap, agent, "Mail.Read", "Mail.Send", "Application.ReadWrite.OwnedBy")
+    _grant(snap, _app(snap, "role-sync", "rolesync", owners=[agent]), "RoleManagement.ReadWrite.Directory")
+    for f in _chains(run_scan(snap, now=NOW)):
+        if f.entity_id == agent:
+            door = f.evidence["steps"][0]
+            assert door["how"] != "agent_input" or door["proven"] is False, door
+
+
+def test_chain_microsoft_first_party_is_not_a_vendor_breach_door():
+    # vendors.py leaves Microsoft first-party apps out of the third-party view; the chain still tells the story as
+    # "a breach at this app's vendor" for a Microsoft service principal that carries its own secret.
+    snap = build_demo_snapshot(NOW)
+    snap.service_principals.append({
+        "id": "sp-ms", "appId": "appid-ms", "displayName": "Microsoft service", "servicePrincipalType": "Application",
+        "accountEnabled": True, "appOwnerOrganizationId": MS_SERVICES_TENANT, "tags": [], "alternativeNames": [],
+        "passwordCredentials": [_secret("k7")], "keyCredentials": [], "owners": [],
+    })
+    _azure(snap, "sp-ms", "Contributor", f"{CHAIN_SUB}/resourceGroups/rg-q")
+    _grant(snap, _mi(snap, "miq", f"{CHAIN_SUB}/resourceGroups/rg-q/providers/Microsoft.Web/sites/fq"), "Mail.Read")
+    f = next(f for f in _chains(run_scan(snap, now=NOW)) if f.entity_id == "sp-ms")
+    assert f.evidence["door"] == "client_secret" and "third_party" not in f.evidence["other_doors"], f.evidence
+
+
+def test_chain_evidence_never_carries_secret_values():
+    snap = build_demo_snapshot(NOW)
+    leaked = {**_secret("key-0001"), "secretText": "S3cr3t~VALUE-never-shown", "hint": "S3c"}
+    owner = _app(snap, "build-bot", "bot", secrets=[leaked])
+    _grant(snap, owner, "Application.ReadWrite.OwnedBy")
+    _grant(snap, _app(snap, "mail-archiver", "victim", owners=[owner]), "Mail.Read")
+    payload = run_scan(snap, now=NOW)
+    assert any(f.entity_id == owner for f in _chains(payload))
+    text = payload.model_dump_json()
+    assert "S3cr3t~VALUE" not in text and '"S3c"' not in text and "key-0001" in text
+
+
+# --------------------------------------------------------------------------- #
+# Attack chains, second review of 21/12/2026: which path is told, the scope index, the evidence
+# --------------------------------------------------------------------------- #
+
+from src.nhi_scanner import chains as chain_engine  # noqa: E402
+from src.nhi_scanner.commands import CONTROL  # noqa: E402
+from src.nhi_scanner.models import Severity  # noqa: E402
+
+
+_FLEXIBLE_FIC = {"id": "f1", "name": "flex", "issuer": "https://token.actions.githubusercontent.com", "subject": None,
+                 "audiences": ["api://AzureADTokenExchange"]}
+
+
+@pytest.mark.parametrize("name,fic", [("build-bot", []), ("build Copilot", []), ("build-bot", [_FLEXIBLE_FIC])])
+def test_chain_an_unproven_door_does_not_downgrade_a_proven_chain(name, fic):
+    # The secret door reaches tenant takeover through steps all read from the tenant: CRITICAL, "Attack chain". An
+    # extra door that is told first and is never proven turns the same takeover into "Possible attack chain", HIGH,
+    # proven false, and the proven path disappears from the evidence: renaming the app "build Copilot" (its owner
+    # can) adds an agent door whose steered step is never proven; a flexible GitHub federated credential adds a door
+    # whose expression is not read. A real Entra Agent ID with a secret is downgraded the same way.
+    snap = build_demo_snapshot(NOW)
+    x = _app(snap, name, "x", secrets=[_secret("k1")])
+    snap.app_federated_credentials["app-x"] = list(fic)
+    _grant(snap, x, "Application.ReadWrite.OwnedBy", "Mail.Read", "Mail.Send")
+    _grant(snap, _app(snap, "role-sync", "rs", owners=[x]), "RoleManagement.ReadWrite.Directory")
+    f = next(f for f in _chains(run_scan(snap, now=NOW)) if f.entity_id == x and f.rule_id == "NHI-CHAIN-001")
+    assert f.severity is Severity.CRITICAL and not f.title.startswith("Possible"), (f.title, f.evidence["door"])
+
+
+@pytest.mark.parametrize("vendor_sp", ["sp-000vendor", "sp-zzzvendor"])
+def test_chain_a_proven_path_is_not_hidden_behind_an_unproven_one(vendor_sp):
+    # build-bot owns an app registration (a proven link) and the service principal of a vendor app (the lock of
+    # another organization's app is never visible, so that link is not proven). Both reach tenant takeover in one
+    # link. Which one is told depends only on how the object ids sort: one tenant gets CRITICAL, the other HIGH.
+    snap = build_demo_snapshot(NOW)
+    x = _app(snap, "build-bot", "x", secrets=[_secret("k1")])
+    _grant(snap, x, "Application.ReadWrite.OwnedBy")
+    _grant(snap, _app(snap, "role-sync", "rs", owners=[x]), "RoleManagement.ReadWrite.Directory")
+    snap.service_principals.append({
+        "id": vendor_sp, "appId": "appid-vendor", "displayName": "vendor-app", "servicePrincipalType": "Application",
+        "accountEnabled": True, "appOwnerOrganizationId": "99999999-0000-4000-8000-000000000000", "tags": [],
+        "alternativeNames": [], "passwordCredentials": [], "keyCredentials": [],
+        "owners": [{"@odata.type": "#microsoft.graph.servicePrincipal", "id": x}],
+    })
+    _grant(snap, vendor_sp, "RoleManagement.ReadWrite.Directory")
+    f = next(f for f in _chains(run_scan(snap, now=NOW)) if f.entity_id == x and f.rule_id == "NHI-CHAIN-001")
+    assert f.evidence["proven"] is True and f.severity is Severity.CRITICAL, [s.get("to_name") for s in f.evidence["steps"]]
+
+
+@pytest.mark.parametrize("uaa_first", [True, False])
+def test_chain_user_access_administrator_does_not_hide_a_contributor_link(uaa_first):
+    # The same deployer holds Contributor (proven) and User Access Administrator (conditions not read) on the same
+    # resource group; the assignment ids decide which link is told.
+    snap = build_demo_snapshot(NOW)
+    x = _app(snap, "deployer", "x", secrets=[_secret("k1")])
+    rg = f"{CHAIN_SUB}/resourceGroups/rg-q"
+    for role, ra in (("User Access Administrator", "a" if uaa_first else "z"), ("Contributor", "m")):
+        snap.azure_role_assignments.append({"id": f"{rg}/providers/Microsoft.Authorization/roleAssignments/{ra}",
+                                            "principalId": x, "roleName": role, "scope": rg})
+    _grant(snap, _mi(snap, "miq", f"{rg}/providers/Microsoft.Web/sites/fq"), "RoleManagement.ReadWrite.Directory")
+    f = next(f for f in _chains(run_scan(snap, now=NOW)) if f.entity_id == x and f.rule_id == "NHI-CHAIN-001")
+    assert f.evidence["proven"] is True and f.severity is Severity.CRITICAL, f.evidence["steps"][1]["text"]
+
+
+def test_chain_a_steered_agent_builds_steps_only_for_the_links_it_keeps(monkeypatch):
+    # The Azure links of a steered agent are still built pair by pair: 150 agents (a name is enough) with Contributor
+    # on a subscription of 1,500 function apps build 676,500 steps with their text, three times over, to keep 150.
+    # The same tenant with secrets instead of agents builds about 150: 0.8 s against 14 s, and it grows with
+    # agents times identities.
+    calls = {"n": 0}
+    real = chain_engine._azure_step
+
+    def counting(*a, **k):
+        calls["n"] += 1
+        return real(*a, **k)
+
+    monkeypatch.setattr(chain_engine, "_azure_step", counting)
+    snap = build_demo_snapshot(NOW)
+    for i in range(150):
+        x = _app(snap, f"Copilot {i}", f"ag{i}")
+        _grant(snap, x, "Mail.Read")
+        _azure(snap, x, "Contributor", CHAIN_SUB)
+    for i in range(1500):
+        _mi(snap, f"mi{i}", f"{CHAIN_SUB}/resourceGroups/rg-{i}/providers/Microsoft.Web/sites/fn-{i}")
+    _grant(snap, "sp-mi0", "Mail.Read")
+    run_scan(snap, now=NOW)
+    assert calls["n"] <= 10 * (150 + 1500), f"{calls['n']} steps built"
+
+
+def test_chain_not_read_names_the_federated_credentials_of_managed_identities():
+    # Without the managed identities' federated credentials, a GitHub Actions door on a user-assigned identity is
+    # invisible; "not_read" only names federated credentials when both reads are missing, so it says nothing.
+    snap = build_demo_snapshot(NOW)
+    snap.mi_federated_credentials = None
+    x = _app(snap, "build-bot", "x", secrets=[_secret("k1")])
+    _grant(snap, x, "Application.ReadWrite.OwnedBy")
+    _grant(snap, _app(snap, "mail-archiver", "v", owners=[x]), "Mail.Read")
+    f = next(f for f in _chains(run_scan(snap, now=NOW)) if f.entity_id == x)
+    assert any("federated" in k for k in f.evidence["not_read"]), f.evidence["not_read"]
+
+
+def test_chain_evidence_holds_its_commands_like_the_remediation_block():
+    # remediation_cli holds the cut ("# az ad app owner remove ..."), but each step's "fix" in the evidence is the
+    # same command live, in the JSON and in the PDF evidence: a consumer that offers it to copy runs a removal.
+    snap = build_demo_snapshot(NOW)
+    x = _app(snap, "build-bot", "x", secrets=[_secret("k1")])
+    _grant(snap, x, "Application.ReadWrite.OwnedBy")
+    _grant(snap, _app(snap, "mail-archiver", "v", owners=[x]), "Mail.Read")
+    for f in _chains(run_scan(snap, now=NOW)):
+        for s in f.evidence["steps"]:
+            assert "fix" not in s or s["fix"].startswith("#"), s["fix"]
+
+
+@pytest.mark.parametrize("ch", ["\u061c", "\u200b", "\ufeff"])
+def test_chain_comment_lines_drop_the_arabic_letter_mark(ch):
+    # CONTROL removes the bidirectional marks from comment lines, and U+061C reorders text the same way; zero-width
+    # spaces and the BOM hide what a reader compares.
+    assert CONTROL.search(f"mail-archiver{ch}")
+
+
+def test_emoji_joiners_stay_in_names():
+    # U+200D joins emoji and U+200C shapes Persian names: neither breaks a line or reorders it
+    assert not CONTROL.search("Bot \U0001f469\u200d\U0001f4bb") and not CONTROL.search("\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645")
+
+
+_RES = f"{CHAIN_SUB}/resourceGroups/rg-1/providers/Microsoft.Web/sites/fn"
+
+
+@pytest.mark.parametrize("scope,covers", [
+    (CHAIN_SUB, True), (CHAIN_SUB.upper().replace("SUBSCRIPTIONS", "subscriptions"), True), (CHAIN_SUB + "/", True),
+    (CHAIN_SUB + "//", True), ("/", True), (f"{CHAIN_SUB}/resourceGroups/RG-1", True), (_RES, True),
+    (f"{CHAIN_SUB}/resourceGroups/rg-", False), (f"{CHAIN_SUB}/resourceGroups/rg-10", False), (_RES[:-1], False),
+    (_RES + "2", False), ("/providers/Microsoft.Management/managementGroups/mg1", False),
+    ("/subscriptions/00000000-0000-4000-8000-0000000000b2", False), (f"{CHAIN_SUB}//resourceGroups/rg-1", False),
+    (f"{CHAIN_SUB}/resourceGroups/rg-2/..", False),
+])
+@pytest.mark.parametrize("agent", [False, True])
+def test_chain_the_scope_index_and_the_steered_path_agree(scope, covers, agent):
+    # Contributor on a scope reaches a managed identity only at a path boundary, in any case, with or without "/" at
+    # the end; a management group is not followed (missed, never invented). The secret door goes through the index,
+    # the steered agent through its own comparison: both must say the same.
+    snap = build_demo_snapshot(NOW)
+    if agent:
+        x = _app(snap, "Contracts Copilot", "x")
+        _grant(snap, x, "Mail.Read")
+    else:
+        x = _app(snap, "deployer", "x", secrets=[_secret("k1")])
+    _azure(snap, x, "Contributor", scope)
+    _grant(snap, _mi(snap, "mi", _RES), "RoleManagement.ReadWrite.Directory")
+    assert any(f.entity_id == x for f in _chains(run_scan(snap, now=NOW))) is covers

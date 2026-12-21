@@ -122,6 +122,8 @@ affected rules are skipped, never guessed.
 | NHI-AGENT-005 | multi-tenant AI agent app | NHI9, ASI04 |
 | NHI-AGENT-006 | AI client whose delegated consents let it read users' data and send it out (mail, chat) | NHI5, ASI01, ASI02 |
 | NHI-AGENT-008 | AI client with `offline_access` on mail, files, chats or write scopes: it keeps acting for users while they are offline | NHI7, ASI03 |
+| NHI-CHAIN-001 | attack chain across identities, from a door (a mail an AI agent reads, a GitHub Actions workflow, a vendor breach, a leaked secret) to tenant or Azure subscription takeover | NHI5 |
+| NHI-CHAIN-002 | the same, to data across the whole tenant | NHI5 |
 
 The OWASP column names the entries of the [OWASP Top 10 Non-Human Identities Risks 2025](https://owasp.org/www-project-non-human-identities-top-10/2025/) (NHI1-NHI10) and of the
 [OWASP Top 10 for Agentic Applications 2026](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/) (ASI01-ASI10) that each finding
@@ -131,7 +133,28 @@ NHI-SEC-005 names none: an outage caused by expiring credentials is not one of t
 NHI-AGENT-006 and NHI-AGENT-008 go up one level when a user who consented holds a privileged Entra role across the
 tenant: for that user, the agent acts with administrator rights.
 
-Findings are scored into a 0-100 hygiene score; the PDF explains the scoring and the limitations.
+An attack chain joins identities that no single rule sees together: a pull request that signs in as a pipeline, the
+pipeline's Contributor role over the resource of a managed identity that runs code, the managed identity that owns
+the subscription. The links are ownership of an app or service principal together with
+`Application.ReadWrite.OwnedBy`, and Owner, Contributor or User Access Administrator over the resource of a managed
+identity. Each step cites the read that proves it; the door is proven to exist, not to have been used. A step that
+rests on something the scan does not read (an agent's tools, the app instance lock, a condition on a role
+assignment, or an agent known only by its name) is marked as not proven, and the chain is reported as possible, one
+severity lower. Only chains across at least two identities are reported, up to three links by default
+(`RuleConfig.chain_max_hops`). The finding names the first link, what removing it takes away, and holds the command
+(commented out): other links can join the same identities, so scan again after the change. Role Based Access
+Control Administrator as a link, roles at management-group scope and narrower Azure roles (Website Contributor,
+Virtual Machine Contributor) are not followed yet, and neither is the link from an Entra Agent ID blueprint to the
+agents its credentials act for: those chains are missed, never invented. When a read the chains rest on is missing
+or partial (Azure not scanned, a subscription refused or not visible to the scanner, Exchange permissions or Agent
+ID identities not read), the scan says which one in its collection warnings, because "no chain found" then does not
+mean "no chain". Azure lists only the subscriptions your account can access: one it cannot see is noticed only if a
+managed identity of the tenant lives there, so give the scanner Reader on all of them. The rules are in
+`src/nhi_scanner/chains.py`, written as facts plus rules so that a new kind of door or link does not change the
+search.
+
+Findings are scored into a 0-100 hygiene score; the PDF explains the scoring and the limitations. Attack chains are
+not scored again: they join findings the score already counts.
 
 ## Identity record
 
@@ -164,7 +187,8 @@ what the section does not cover yet. The record is new in contract version 2
 - Point-in-time scan; identities and permissions change continuously. A clean result covers only the
   checks listed above: it does not prove that an identity is harmless.
 - Application permissions are evaluated on Microsoft Graph for every identity, and on Exchange Online and
-  SharePoint Online for third-party apps (NHI-PERM-004). Permissions on other APIs are not read yet.
+  SharePoint Online for third-party apps (NHI-PERM-004) and as the end of an attack chain. Permissions on
+  other APIs are not read yet.
 - Entra roles held through role-assignable groups, Azure roles held through groups, and custom Azure
   roles equivalent to Owner or Contributor are not evaluated yet.
 - Delegated permissions are read as consents. They act within each signed-in user's own access, which is

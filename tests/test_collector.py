@@ -10,6 +10,7 @@ import requests
 
 from src.nhi_scanner import collector
 from src.nhi_scanner.engine import run_scan
+from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED
 
 TENANT = "11111111-1111-4111-8111-111111111111"
 GRAPH_SP = "22222222-0000-4000-8000-000000000001"
@@ -163,6 +164,9 @@ def test_missing_agent_id_permission_is_a_warning(monkeypatch):
     snap = collector.collect()
     assert any("needs AgentIdentity.Read.All" in w for w in snap.warnings)
     assert "hr-onboarding" not in _agents(run_scan(snap))
+    # an agent this scan could not list is missing, not removed: a chain through it was not searched
+    warning = next(w for w in run_scan(snap).metadata.collection_warnings if w.startswith(CHAINS_NOT_SEARCHED))
+    assert "agent_identities" in warning
 
 
 def test_empty_signin_report_is_unknown_not_never_used(monkeypatch):
@@ -271,6 +275,22 @@ def test_one_unreadable_subscription_keeps_the_others(monkeypatch):
     snap = collector.collect()
     assert [a["scope"] for a in snap.azure_role_assignments] == ["/subscriptions/sub-a"]
     assert any("Azure RBAC not read for subscription sub-b" in w for w in snap.warnings)
+    # a chain through sub-b cannot be seen: the scan says so instead of letting "no chain" pass for proven
+    assert "azure_role_assignments" in snap.partial_reads
+    warning = next(w for w in run_scan(snap).metadata.collection_warnings if w.startswith(CHAINS_NOT_SEARCHED))
+    assert "azure_role_assignments" in warning
+
+
+def test_a_partial_read_of_managed_identity_credentials_is_recorded(monkeypatch):
+    path = "/subscriptions/sub-a/providers/Microsoft.ManagedIdentity/userAssignedIdentities"
+    _backend(monkeypatch, forbidden=("/subscriptions/sub-b/",), routes=_sub_routes("sub-a", "sub-b") | {path: {"value": []}})
+    snap = collector.collect()
+    assert snap.mi_federated_credentials == {} and "mi_federated_credentials" in snap.partial_reads
+
+
+def test_every_subscription_read_leaves_no_partial_read(monkeypatch):
+    _backend(monkeypatch, routes=_sub_routes("sub-a", "sub-b"))
+    assert "azure_role_assignments" not in collector.collect().partial_reads
 
 
 def test_no_readable_subscription_means_azure_was_not_scanned(monkeypatch):
@@ -311,6 +331,11 @@ def test_a_lasting_network_failure_is_a_collection_error(monkeypatch):
 # --------------------------------------------------------------------------- #
 # Identity record inputs (contract version 2)
 # --------------------------------------------------------------------------- #
+
+def test_the_app_instance_lock_is_read_except_in_the_fallback():
+    assert "servicePrincipalLockConfiguration" in collector._APP_SELECT.split(",")
+    assert "servicePrincipalLockConfiguration" not in collector._APP_SELECT_BASIC.split(",")
+
 
 def test_owners_are_read_with_their_account_status_and_profiles_with_description():
     assert "accountEnabled" in collector._OWNER_EXPAND
@@ -388,3 +413,110 @@ def test_endless_throttling_still_ends(monkeypatch):
 ])
 def test_retry_after_from_the_server_is_bounded(header, expected):
     assert collector._retry_after({"Retry-After": header}, 7) == expected
+
+
+MI_SP = "55555555-0000-4000-8000-000000000001"
+
+
+def _managed_identity(resource, explicit=False):
+    """The routes of a tenant whose managed identity, on ``resource``, holds Application.ReadWrite.All."""
+    sps = copy.deepcopy(ROUTES["/v1.0/servicePrincipals"])
+    sps["value"].append({"id": MI_SP, "appId": "mi-1", "displayName": "fn-billing", "servicePrincipalType": "ManagedIdentity",
+                         "accountEnabled": True, "appOwnerOrganizationId": TENANT, "owners": [],
+                         "alternativeNames": [f"isExplicit={explicit}", resource]})
+    return {"/v1.0/servicePrincipals": sps, f"/v1.0/servicePrincipals/{GRAPH_SP}/appRoleAssignedTo": {"value": [
+        {"id": "ara-1", "principalId": MI_SP, "principalType": "ServicePrincipal", "appRoleId": ROLE_ID}]}}
+
+
+def _identity_routes(*subs):
+    return {f"/subscriptions/{s}/providers/Microsoft.ManagedIdentity/userAssignedIdentities": {"value": []} for s in subs}
+
+
+@pytest.mark.parametrize("listed", [("sub-a",), ()])
+def test_a_subscription_azure_does_not_list_is_a_partial_read(monkeypatch, listed):
+    """Reader on some subscriptions only, or on none: Azure answers 200 and names nothing of what it left out."""
+    resource = "/subscriptions/SUB-hidden/resourcegroups/rg/providers/Microsoft.Web/sites/fn-billing"
+    _backend(monkeypatch, routes=_managed_identity(resource) | _sub_routes(*listed) | _identity_routes(*listed))
+    snap = collector.collect()
+    assert snap.partial_reads == {"azure_role_assignments"}  # system-assigned: it has no federated credentials to miss
+    assert any("1 subscription(s) this scan cannot see" in w and "sub-hidden" in w for w in snap.warnings)
+    payload = run_scan(snap)
+    assert not any(f.rule_id.startswith("NHI-CHAIN") for f in payload.findings)
+    assert any(w.startswith(CHAINS_NOT_SEARCHED) for w in payload.metadata.collection_warnings)
+
+
+def test_a_user_assigned_identity_in_a_hidden_subscription_also_hides_its_federated_credentials(monkeypatch):
+    resource = "/subscriptions/sub-hidden/resourcegroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/x"
+    _backend(monkeypatch, routes=_managed_identity(resource, explicit=True))
+    assert collector.collect().partial_reads == {"azure_role_assignments", "mi_federated_credentials"}
+
+
+def test_a_visible_subscription_or_a_tenant_without_azure_gets_no_chain_warning(monkeypatch, fake_backend):
+    def chain_warnings():
+        return [w for w in run_scan(collector.collect()).metadata.collection_warnings if w.startswith(CHAINS_NOT_SEARCHED)]
+
+    assert chain_warnings() == []  # no subscription and no managed identity: nothing says there is an Azure to read
+    resource = "/subscriptions/SUB-A/resourcegroups/rg/providers/Microsoft.Web/sites/fn-billing"  # case differs
+    _backend(monkeypatch, routes=_managed_identity(resource) | _sub_routes("sub-a") | _identity_routes("sub-a"))
+    assert chain_warnings() == []
+
+
+def _many_owners():
+    apps = copy.deepcopy(ROUTES["/v1.0/applications"])
+    first = [{"@odata.type": "#microsoft.graph.user", "id": f"u{i}"} for i in range(collector.EXPAND_LIMIT)]
+    apps["value"][0]["owners"] = first
+    rest = [*first, {"@odata.type": "#microsoft.graph.servicePrincipal", "id": "build-bot"}]
+    return {"/v1.0/applications": apps, "/v1.0/applications/app-obj-1/owners": {"value": rest}}
+
+
+def test_owners_beyond_the_expanded_list_are_read(monkeypatch):
+    _backend(monkeypatch, routes=_many_owners())
+    snap = collector.collect()
+    assert snap.applications[0]["owners"][-1]["id"] == "build-bot" and "owner_lists" not in snap.partial_reads
+
+
+def test_owners_that_cannot_be_completed_are_a_partial_read(monkeypatch):
+    _backend(monkeypatch, routes=_many_owners(), forbidden=("/app-obj-1/owners",))
+    snap = collector.collect()
+    assert len(snap.applications[0]["owners"]) == collector.EXPAND_LIMIT and "owner_lists" in snap.partial_reads
+    assert any("Owners beyond the first 20 not read" in w for w in snap.warnings)
+
+
+def test_one_refused_owner_list_keeps_the_others(monkeypatch):
+    routes = _many_owners()
+    routes["/v1.0/servicePrincipals"] = copy.deepcopy(ROUTES["/v1.0/servicePrincipals"])
+    routes["/v1.0/servicePrincipals"]["value"][1]["owners"] = [{"id": f"u{i}"} for i in range(collector.EXPAND_LIMIT)]
+    _backend(monkeypatch, routes=routes, forbidden=(f"/servicePrincipals/{APP_SP}/owners",))
+    snap = collector.collect()
+    assert snap.applications[0]["owners"][-1]["id"] == "build-bot"
+    assert "owner_lists" in snap.partial_reads and any("not read for 1 identities" in w for w in snap.warnings)
+
+
+def test_owners_are_read_without_select_when_graph_refuses_it(monkeypatch):
+    _backend(monkeypatch, routes=_many_owners())
+    plain = collector._Http.get
+
+    def get(self, url, params=None):
+        if url.endswith("/owners") and "$select" in (params or {}):
+            raise collector.CollectionError(f"GET {url} -> 400: Bad Request")
+        return plain(self, url, params)
+
+    monkeypatch.setattr(collector._Http, "get", get)
+    snap = collector.collect()
+    assert snap.applications[0]["owners"][-1]["id"] == "build-bot" and "owner_lists" not in snap.partial_reads
+
+
+def test_a_hidden_subscription_is_named_even_when_the_visible_ones_are_refused(monkeypatch):
+    resource = "/subscriptions/sub-hidden/resourcegroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/x"
+    _backend(monkeypatch, forbidden=("/subscriptions/sub-a/",), routes=_managed_identity(resource, explicit=True) | _sub_routes("sub-a"))
+    snap = collector.collect()
+    assert snap.azure_role_assignments is None and "mi_federated_credentials" in snap.partial_reads
+    assert any("sub-hidden" in w for w in snap.warnings)
+
+
+def test_an_agent_identity_without_app_id_does_not_stop_the_scan(monkeypatch):
+    agents = copy.deepcopy(ROUTES[collector.AGENT_IDENTITIES])
+    for a in agents["value"]:
+        del a["appId"]
+    _backend(monkeypatch, routes={collector.AGENT_IDENTITIES: agents})
+    assert "hr-onboarding" in _agents(run_scan(collector.collect()))
