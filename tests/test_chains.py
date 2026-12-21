@@ -10,6 +10,7 @@ from src.nhi_scanner.demo import build_demo_snapshot
 from src.nhi_scanner.engine import hygiene_score, run_scan
 from src.nhi_scanner.models import FindingCategory, Severity
 from src.nhi_scanner.rules import RuleConfig
+from src.nhi_scanner.snapshot import AGENT_ID_UNREADABLE, CHAINS_NOT_SEARCHED
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
 SUB = "/subscriptions/00000000-0000-4000-8000-0000000000a1"
@@ -314,6 +315,42 @@ def test_a_missing_read_is_named(snap):
     grant(snap, add_app(snap, "mail-archiver", owners=[a]), "Mail.Read")
     f = chains(scan(snap), "NHI-CHAIN-002")["build-bot"]
     assert f.evidence["not_read"] == ["azure_role_assignments", "app_federated_credentials"]
+
+
+def chain_warnings(payload):
+    return [w for w in payload.metadata.collection_warnings if w.startswith(CHAINS_NOT_SEARCHED)]
+
+
+def test_a_scan_that_read_everything_has_no_chain_warning(demo):
+    assert chain_warnings(demo) == []
+
+
+def test_one_refused_api_is_a_missing_read_even_with_no_chain_left(snap):
+    """Exchange refuses, Graph and SharePoint answer: the scan must not pass for one that found no chain."""
+    api = next(iter(snap.resource_app_role_assignments))
+    snap.resource_app_role_assignments[api] = None
+    assert chain_warnings(scan(snap)) == [f"{CHAINS_NOT_SEARCHED}resource_permissions."]
+    assert "NHI-CHAIN-002" in scan(snap).metadata.rules_evaluated
+
+
+def test_a_partial_azure_read_is_named_in_the_warning_and_in_the_chains(snap):
+    snap.partial_reads.add("azure_role_assignments")
+    payload = scan(snap)
+    assert chain_warnings(payload) == [f"{CHAINS_NOT_SEARCHED}azure_role_assignments."]
+    assert all(f.evidence["not_read"] == ["azure_role_assignments"] for f in chains(payload).values()) and chains(payload)
+
+
+def test_the_start_of_the_warning_is_fixed():
+    """Readers of the payload match it: changing it would silently turn "not searched" into "no chain" for them."""
+    assert CHAINS_NOT_SEARCHED == "Attack chains not fully searched, reads missing or partial: "
+    assert AGENT_ID_UNREADABLE == "Entra Agent ID identities not read"
+
+
+def test_the_warning_does_not_pile_up_on_the_snapshot(snap):
+    snap.mi_federated_credentials = None
+    before = list(snap.warnings)
+    scan(snap)
+    assert len(chain_warnings(scan(snap))) == 1 and snap.warnings == before
 
 
 def test_microsoft_apps_are_no_vendor_door(snap):

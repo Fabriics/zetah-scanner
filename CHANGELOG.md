@@ -11,7 +11,10 @@ Azure links found through an index of role scopes: a 100,000-identity scan takes
 Every step cites its read and its time; a step resting on what is not read makes the chain "possible", one severity
 lower. The finding names the first link and what removing it takes away, with the command held. New category
 `attack_chain` in the payload; chains do not change the hygiene score. The collector also reads each app's
-`servicePrincipalLockConfiguration`. The PDF summary keeps its five weightiest recommendations.
+`servicePrincipalLockConfiguration`. The PDF summary keeps its five weightiest recommendations. A read the chains
+rest on that is missing or partial (one subscription, refused or not visible to the scanner, one API) is named in a
+collection warning, and the PDF no longer shows the chain checks as passed. Owners are read in full when Graph's
+expanded list is cut at 20, and an agent identity without an `appId` no longer stops the scan.
 
 **Remediation lines.** Only a newline ends a line of a remediation block now, and the Unicode line and paragraph
 separators, the bidirectional marks (U+061C included), the zero-width space and the byte order mark count as

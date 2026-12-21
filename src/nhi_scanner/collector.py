@@ -72,6 +72,9 @@ AGENT_IDENTITIES = "/v1.0/servicePrincipals/microsoft.graph.agentIdentity"
 MANAGED_IDENTITY_API = "2024-11-30"
 COGNITIVE_SERVICES_API = "2024-10-01"
 AI_KINDS = {"OpenAI", "AIServices"}
+# $expand on a directory object returns at most this many related objects, with no link to the rest:
+# https://learn.microsoft.com/en-us/graph/known-issues
+EXPAND_LIMIT = 20
 _SPONSOR_SELECT = "id,userPrincipalName,displayName,accountEnabled"
 
 # Scale (T-14). Graph's $batch would group reads into one request, but it is a POST, and this scanner sends only GET.
@@ -250,7 +253,7 @@ def _now() -> datetime:
 
 
 def _merge_agent_identities(
-    graph: _Http, sps: list[dict[str, Any]], warnings: list[str], read_at: dict[str, datetime],
+    graph: _Http, sps: list[dict[str, Any]], warnings: list[str], partial: set[str], read_at: dict[str, datetime],
     owner_expand: str = _OWNER_EXPAND,
 ) -> None:
     """Add Entra Agent ID identities to ``sps`` (or enrich the ones already there), with their sponsors.
@@ -262,6 +265,7 @@ def _merge_agent_identities(
         agents = list(graph.paged_large(AGENT_IDENTITIES, {"$expand": owner_expand}))
         read_at[SRC_AGENT_IDENTITIES] = _now()
     except CollectionError as exc:
+        partial.add("agent_identities")
         warnings.append(
             f"{AGENT_ID_UNREADABLE} (needs AgentIdentity.Read.All); agents created with "
             f"Agent ID may be missing from this scan. [{exc}]"
@@ -300,6 +304,54 @@ def _merge_agent_identities(
         read_at[SRC_SPONSORS] = _now()
 
 
+def _complete_owners(
+    graph: _Http, apps: list[dict[str, Any]], sps: list[dict[str, Any]], warnings: list[str], partial: set[str],
+    owner_expand: str,
+) -> None:
+    """Read every owner of the objects whose expanded list is full: the ones after it are dropped without a sign."""
+    select = owner_expand.removeprefix("owners($select=").removesuffix(")")
+    full = [(kind, o) for kind, objs in (("applications", apps), ("servicePrincipals", sps)) for o in objs
+            if len(o.get("owners") or []) >= EXPAND_LIMIT]
+
+    def owners(item: tuple[str, dict[str, Any]]) -> list[dict[str, Any]] | CollectionError:
+        try:
+            path = f"/v1.0/{item[0]}/{_seg(item[1].get('id'))}/owners"
+            try:
+                return list(graph.paged(path, {"$select": select}))
+            except CollectionError as exc:
+                if " -> 400" not in str(exc):
+                    raise
+                return list(graph.paged(path))  # Graph documents $select here only for advanced queries
+        except CollectionError as exc:
+            return exc  # one refused read must not cost the lists read for the others
+
+    failed = []
+    for (_, obj), found in zip(full, _parallel(owners, full), strict=True):
+        if isinstance(found, CollectionError):
+            failed.append(found)
+        else:
+            obj["owners"] = found
+    if failed:
+        partial.add("owner_lists")
+        warnings.append(f"Owners beyond the first {EXPAND_LIMIT} not read for {len(failed)} identities. [{failed[0]}]")
+
+
+def _hidden_subscriptions(sps: list[dict[str, Any]], seen: set[str]) -> dict[str, bool]:
+    """Subscriptions Azure did not list, known because a managed identity of the tenant lives there: subscription id
+    -> whether one of them is user-assigned. Azure lists only what the scanner's account can access, and says nothing
+    about the rest."""
+    hidden: dict[str, bool] = {}
+    for sp in sps:
+        if sp.get("servicePrincipalType") != "ManagedIdentity":
+            continue
+        names = [n for n in sp.get("alternativeNames") or [] if isinstance(n, str)]
+        for n in names:
+            m = re.match(r"/subscriptions/([^/]+)/", n, re.IGNORECASE)
+            if m and m.group(1).lower() not in seen:
+                hidden[m.group(1).lower()] = hidden.get(m.group(1).lower(), False) or "isExplicit=True" in names
+    return hidden
+
+
 def collect(
     tenant_id: Optional[str] = None,
     include_azure_rbac: bool = True,
@@ -317,6 +369,7 @@ def collect(
     )
     graph = _Http(credential, f"{GRAPH}/.default", GRAPH, tenant_id)
     warnings: list[str] = []
+    partial_reads: set[str] = set()
     read_at: dict[str, datetime] = {}
 
     progress("Tenant")
@@ -349,7 +402,8 @@ def collect(
         ) from exc
 
     progress("Entra Agent ID identities")
-    _merge_agent_identities(graph, sps, warnings, read_at, owner_expand)
+    _merge_agent_identities(graph, sps, warnings, partial_reads, read_at, owner_expand)
+    _complete_owners(graph, apps, sps, warnings, partial_reads, owner_expand)
 
     progress("Microsoft Graph application permissions")
     msgraph = next((sp for sp in sps if sp.get("appId") == MS_GRAPH_APP_ID), None)
@@ -476,14 +530,24 @@ def collect(
     ai_accounts: Optional[list[dict[str, Any]]] = None
     if include_azure_rbac:
         progress("Azure RBAC role assignments")
+        seen: set[str] = set()
         try:
-            azure = _collect_azure_rbac(_Http(credential, f"{ARM}/.default", ARM, tenant_id), warnings)
+            azure = _collect_azure_rbac(_Http(credential, f"{ARM}/.default", ARM, tenant_id), warnings, partial_reads, seen)
             read_at[SRC_AZURE_RBAC] = _now()
         except Exception as exc:  # noqa: BLE001 — Azure is optional; never fail the Entra scan
             warnings.append(f"Azure RBAC not scanned: {exc}")
+        hidden = _hidden_subscriptions(sps, seen) if azure is not None or seen else {}
+        if hidden:
+            partial_reads.add("azure_role_assignments")
+            if any(hidden.values()):
+                partial_reads.add("mi_federated_credentials")
+            warnings.append(
+                f"Azure RBAC not read for {len(hidden)} subscription(s) this scan cannot see, where managed identities of "
+                f"the tenant live (needs Reader, unless they were deleted): {', '.join(sorted(hidden)[:5])}{', ...' if len(hidden) > 5 else ''}"
+            )
         progress("Federated credentials of user-assigned managed identities")
         try:
-            mi_fic = _collect_mi_federation(_Http(credential, f"{ARM}/.default", ARM, tenant_id), warnings)
+            mi_fic = _collect_mi_federation(_Http(credential, f"{ARM}/.default", ARM, tenant_id), warnings, partial_reads)
             read_at[SRC_FEDERATED_MI] = _now()
         except Exception as exc:  # noqa: BLE001 — same as Azure RBAC: optional
             warnings.append(f"Federated credentials of managed identities not read: {exc}")
@@ -508,6 +572,7 @@ def collect(
         directory_role_definitions=role_defs,
         signin_activity=signin,
         azure_role_assignments=azure,
+        partial_reads=partial_reads,
         warnings=warnings,
         read_at=read_at,
         owner_status_read=owner_expand == _OWNER_EXPAND,
@@ -556,7 +621,7 @@ def _read_app_federation(graph: _Http, apps: list[dict[str, Any]]) -> dict[str, 
     return {app["id"]: out[app["id"]] for app in apps}
 
 
-def _collect_mi_federation(arm: _Http, warnings: list[str]) -> dict[str, list[dict[str, Any]]]:
+def _collect_mi_federation(arm: _Http, warnings: list[str], partial: set[str]) -> dict[str, list[dict[str, Any]]]:
     """Federated credentials of every user-assigned managed identity, keyed by its service principal id."""
     out: dict[str, list[dict[str, Any]]] = {}
     subs = list(arm.paged("/subscriptions", {"api-version": "2022-12-01"}))
@@ -581,6 +646,7 @@ def _collect_mi_federation(arm: _Http, warnings: list[str]) -> dict[str, list[di
                 ]
         except CollectionError as exc:
             unreadable += 1
+            partial.add("mi_federated_credentials")
             warnings.append(f"Managed identity federated credentials not read for subscription {sub['subscriptionId']}. [{exc}]")
     if subs and unreadable == len(subs):
         raise CollectionError("no subscription could be read")
@@ -617,10 +683,14 @@ def _collect_ai_accounts(arm: _Http, warnings: list[str]) -> list[dict[str, Any]
     return out
 
 
-def _collect_azure_rbac(arm: _Http, warnings: list[str]) -> list[dict[str, Any]]:
-    """Role assignments of every readable subscription; one unreadable subscription only costs a warning."""
+def _collect_azure_rbac(
+    arm: _Http, warnings: list[str], partial: set[str], seen: set[str],
+) -> list[dict[str, Any]]:
+    """Role assignments of every readable subscription; one unreadable subscription only costs a warning. ``seen``
+    gets the id of every subscription Azure listed."""
     out: dict[str, dict[str, Any]] = {}
     subs = list(arm.paged("/subscriptions", {"api-version": "2022-12-01"}))
+    seen.update(str(sub.get("subscriptionId")).lower() for sub in subs)
     unreadable = 0
     for sub in subs:
         base = f"/subscriptions/{_seg(sub.get('subscriptionId'))}/providers/Microsoft.Authorization"
@@ -632,6 +702,7 @@ def _collect_azure_rbac(arm: _Http, warnings: list[str]) -> list[dict[str, Any]]
             assignments = list(arm.paged(f"{base}/roleAssignments", {"api-version": "2022-04-01"}))
         except CollectionError as exc:
             unreadable += 1
+            partial.add("azure_role_assignments")
             warnings.append(f"Azure RBAC not read for subscription {sub['subscriptionId']}. [{exc}]")
             continue
         for ra in assignments:

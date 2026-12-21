@@ -223,3 +223,12 @@ def test_the_summary_keeps_the_five_weightiest_recommendations(demo_payload, tmp
     summary = " ".join(" ".join(reader.pages[i].extract_text().split()) for i in range(risk))
     shown = [c for c, text in recs if " ".join(text.split())[:40] in summary]
     assert len(recs) > 5 and shown == [c for c, _ in recs[:5]]
+
+
+def test_chain_checks_do_not_pass_when_a_read_was_missing(tmp_path):
+    snap = build_demo_snapshot()
+    snap.azure_role_assignments = None  # both demo chains go through Azure: none is left
+    payload = run_scan(snap)
+    assert not any(f.rule_id.startswith("NHI-CHAIN") for f in payload.findings)
+    _, text = pdf_text(write_pdf_report(payload, tmp_path / "gap.pdf"))
+    assert " ".join(text.split()).count("None found, not all read") == 2

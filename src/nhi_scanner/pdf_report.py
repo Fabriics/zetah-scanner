@@ -42,6 +42,7 @@ from .models import EntityType, FindingCategory, NHIEntity, SectionStatus, Secur
 from .readiness import agent_readiness
 from .commands import safe_remediation
 from .rules import RULES
+from .snapshot import CHAINS_NOT_SEARCHED
 from .vendors import Vendor, summary_line, vendor_view
 
 # --------------------------------------------------------------------------- #
@@ -1203,11 +1204,14 @@ class _Report:
         out.append(self.para("Checks performed", "h2"))
         evaluated = set(md.rules_evaluated)
         hits = Counter(f.rule_id for f in self.p.findings)
+        chains_partial = any(w.startswith(CHAINS_NOT_SEARCHED) for w in md.collection_warnings)
         rule_rows = []
         for r in RULES:
             if r.rule_id in evaluated:
                 status = (f"<font color='{_hex(SEV_COLOR[Severity.CRITICAL])}'><b>{hits[r.rule_id]} finding"
                           f"{'s' if hits[r.rule_id] != 1 else ''}</b></font>" if hits[r.rule_id]
+                          else f"<font color='{_hex(MUTED)}'>None found, not all read</font>"
+                          if chains_partial and r.category is FindingCategory.ATTACK_CHAIN
                           else "<font color='#079455'><b>Pass</b></font>")
             else:
                 status = f"<font color='{_hex(MUTED)}'>{_t(REQUIREMENT_LABEL.get(r.requires or '', 'Skipped'))}</font>"
@@ -1256,7 +1260,8 @@ class _Report:
             "A clean result covers only the checks listed in this report: it does not prove that an identity is "
             "harmless.",
             "Application permissions are evaluated on Microsoft Graph for every identity, and on Exchange Online "
-            "and SharePoint Online for third-party apps (NHI-PERM-004). Permissions on other APIs are not read.",
+            "and SharePoint Online for third-party apps (NHI-PERM-004) and as the end of an attack chain. Permissions on "
+            "other APIs are not read. Azure is read only in the subscriptions the scanner's account can see.",
             "Entra roles held through role-assignable groups, Azure roles held through groups, and custom Azure "
             "roles equivalent to Owner or Contributor are not evaluated.",
             "AI agents are recognised from Entra Agent ID objects, agent tags and naming patterns. Naming-based "

@@ -27,7 +27,8 @@ show is marked as not proven and says what would have to be true; a chain with s
 one severity lower.
 
 Role assignments at management-group scope are not followed down to the subscriptions under them (the hierarchy
-is not read): chains through them are missed, never invented. That gap holds for every scan; reads that were
+is not read): chains through them are missed, never invented. The same holds for the blueprint of Entra Agent ID, whose
+credentials act for the agents created from it: that link is not followed yet. Those gaps hold for every scan; reads that were
 missing in this scan are named in each finding.
 
 Facts come from fields Microsoft sets: an app cannot make itself a managed identity, and a scope only covers a
@@ -602,16 +603,21 @@ _GOAL_TITLE = {
 _LOWER = {Severity.CRITICAL: Severity.HIGH, Severity.HIGH: Severity.MEDIUM}
 
 
-def _not_read(ctx: r.RuleContext) -> list[str]:
-    """Reads that were not available: chains through them cannot be seen, so "no other chain" is not proven."""
+def not_read(ctx: r.RuleContext) -> list[str]:
+    """Reads that were missing or partial: chains through them cannot be seen, so "no other chain" is not proven."""
+    snap = ctx.snap
+    resource = snap.resource_app_role_assignments
     missing = {
-        "azure_role_assignments": ctx.snap.azure_role_assignments is None,
-        "directory_roles": ctx.snap.directory_role_assignments is None,
-        "app_federated_credentials": ctx.snap.app_federated_credentials is None,
-        "mi_federated_credentials": ctx.snap.mi_federated_credentials is None,
-        "resource_permissions": ctx.snap.resource_app_role_assignments is None,
+        "agent_identities": False,  # never None: an unreadable list leaves agents out and is a partial read
+        "owner_lists": False,  # the same: owners beyond the ones Graph returns with the object
+        "azure_role_assignments": snap.azure_role_assignments is None,
+        "directory_roles": snap.directory_role_assignments is None,
+        "app_federated_credentials": snap.app_federated_credentials is None,
+        "mi_federated_credentials": snap.mi_federated_credentials is None,
+        # one API that refused is enough: its permissions lead to tenant-wide data on their own
+        "resource_permissions": resource is None or any(v is None for v in resource.values()),
     }
-    return [k for k, v in missing.items() if v]
+    return [k for k, v in missing.items() if v or k in snap.partial_reads]
 
 
 def _one_line(text: str) -> str:
@@ -685,7 +691,7 @@ def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
             "hops": len(links),
             "max_hops": max(1, ctx.cfg.chain_max_hops),
             "cut_step": chain.steps.index(cut) + 1,  # counted from 1, as the steps are numbered in the text
-            "not_read": _not_read(ctx),
+            "not_read": not_read(ctx),
             "other_doors": list(chain.other_doors),
             "steps": [_step_evidence(ctx, s) for s in chain.steps],
         },

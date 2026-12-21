@@ -11,7 +11,8 @@ from pydantic import BaseModel
 from .inventory import build_inventory
 from .models import CONTRACT_VERSION, FindingCategory, ScanMetadata, SecurityFinding, Severity, SummaryCounts, ZetahScanPayload
 from .rules import RuleConfig, build_context, run_rules
-from .snapshot import TenantSnapshot
+from .chains import not_read  # after rules, which registers the chain rules
+from .snapshot import CHAINS_NOT_SEARCHED, TenantSnapshot
 
 # (weight per finding, most points the severity can cost in total). Each
 # severity's penalty approaches its cap hyperbolically (cap * x / (x + cap)), so
@@ -53,6 +54,9 @@ def run_scan(
     inv = build_inventory(snap)
     ctx = build_context(snap, inv, cfg or RuleConfig(), now)
     findings, evaluated = run_rules(ctx)
+    # the chain rules ran, so a consumer would read "no finding" as "no chain": say when they could not see everything
+    gaps = not_read(ctx) if "NHI-CHAIN-001" in evaluated else []
+    warnings = [*snap.warnings, f"{CHAINS_NOT_SEARCHED}{', '.join(gaps)}."] if gaps else list(snap.warnings)
     entities = sorted(inv.entities, key=lambda e: (e.entity_type.value, e.display_name.lower()))
 
     payload = ZetahScanPayload(
@@ -63,7 +67,7 @@ def run_scan(
             hygiene_score=hygiene_score(findings),
             summary_counts=SummaryCounts.from_inventory(entities, findings),
             rules_evaluated=evaluated,
-            collection_warnings=snap.warnings,
+            collection_warnings=warnings,
         ),
         entities=entities,
         findings=findings,
