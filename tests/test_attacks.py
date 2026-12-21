@@ -7,6 +7,7 @@ send something it should not, hang, or stop without a message.
 
 import io
 import json
+import sys
 import time
 import types
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,7 @@ from src.nhi_scanner.demo import build_demo_snapshot, build_scale_snapshot
 from src.nhi_scanner.engine import run_scan
 from src.nhi_scanner.pdf_report import write_pdf_report
 from src.nhi_scanner.report import render
+from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, partial_reads
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
 
@@ -309,7 +311,7 @@ def test_a_malformed_date_reads_as_unknown_and_the_scan_goes_on(value, tmp_path)
 # --------------------------------------------------------------------------- #
 
 from src.nhi_scanner.models import FindingCategory  # noqa: E402
-from src.nhi_scanner.rules import RuleConfig  # noqa: E402
+from src.nhi_scanner.rules import RULES, RuleConfig  # noqa: E402
 
 CHAIN_SUB = "/subscriptions/00000000-0000-4000-8000-0000000000a1"
 MS_SERVICES_TENANT = "f8cdef31-a31e-4b4a-93e4-5f571e91255a"
@@ -794,3 +796,96 @@ def test_pdf_the_note_of_a_held_command_stays_a_comment_when_the_command_is_enab
     _, lines = _pdf_lines(p, tmp_path)
     drawn = [ln for ln in lines if "evil.example/zq" in ln]
     assert drawn and not [ln for ln in drawn if ln.removeprefix("# ").startswith("curl")]
+
+
+# --------------------------------------------------------------------------- #
+# Azure answers that say nothing: a read that did not happen is never a pass
+# --------------------------------------------------------------------------- #
+
+_AZ_TENANT = "11111111-1111-4111-8111-111111111111"
+_AZ_RULES = {"NHI-RBAC-001", "NHI-RBAC-002", "NHI-SEC-007"}
+_HIDDEN_UAMI = "/subscriptions/sub-hidden/resourcegroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/x"
+
+
+def _azure_scan(monkeypatch, listings, *, identity=None, answers=None):
+    """A live scan of an empty tenant. ``listings``: the answers to GET /subscriptions, the last one repeated;
+    ``identity``: alternativeNames of a managed identity; ``answers``: path suffix -> body of the other ARM reads."""
+    monkeypatch.setitem(sys.modules, "azure.identity", types.SimpleNamespace(DefaultAzureCredential=lambda **_k: _Cred()))
+    left = list(listings)
+    sps = [{"id": "sp-graph", "appId": collector.MS_GRAPH_APP_ID, "displayName": "Microsoft Graph",
+            "servicePrincipalType": "Application"}]
+    if identity is not None:
+        sps.append({"id": "sp-mi", "appId": "mi", "displayName": "fn", "servicePrincipalType": "ManagedIdentity",
+                    "accountEnabled": True, "appOwnerOrganizationId": _AZ_TENANT, "alternativeNames": identity})
+
+    def get(_self, url, _params=None):
+        if url == "/subscriptions":
+            body = left.pop(0) if len(left) > 1 else left[0]
+            if isinstance(body, Exception):
+                raise body
+            return json.loads(json.dumps(body))
+        for suffix, body in (answers or {}).items():
+            if url.endswith(suffix):
+                return body
+        return {"value": {"/v1.0/organization": [{"id": _AZ_TENANT, "displayName": "T"}],
+                          "/v1.0/servicePrincipals": sps}.get(url, [])}
+
+    monkeypatch.setattr(collector._Http, "get", get)
+    snap = collector.collect()
+    return snap, run_scan(snap)
+
+
+def _passes(payload):
+    """The Azure rules a report would mark "Pass": run, without findings, and on a complete read."""
+    report = _Report(payload, "x")
+    found = {f.rule_id for f in payload.findings}
+    return {r.rule_id for r in RULES if r.rule_id in payload.metadata.rules_evaluated and r.rule_id not in found
+            and report.read_in_full(r)} & (_AZ_RULES | {"NHI-SEC-006"})
+
+
+@pytest.mark.parametrize("listing", [
+    {}, {"value": []}, {"value": None}, {"value": "sub-a"}, {"value": [None]}, {"value": [{}]},
+    {"value": [{"subscriptionId": None}]}, {"value": [{"subscriptionId": "../../evil"}]},
+    {"value": [], "nextLink": "/more"}, {"value": [], "nextLink": "https://evil.example/subscriptions"},
+    collector.CollectionError("GET /subscriptions -> 403"),
+], ids=str)
+def test_no_odd_subscription_list_turns_into_a_pass_or_stops_the_scan(monkeypatch, listing):
+    snap, payload = _azure_scan(monkeypatch, [listing], identity=["isExplicit=True", _HIDDEN_UAMI])
+    assert snap.azure_role_assignments is None and snap.ai_accounts is None and snap.mi_federated_credentials is None
+    assert not _passes(payload)
+    assert any(w.startswith("Azure RBAC not scanned: ") for w in payload.metadata.collection_warnings)
+
+
+def test_subscriptions_after_an_empty_first_page_are_read(monkeypatch):
+    more = {"/more": {"value": [{"subscriptionId": "sub-a"}]}}
+    snap, payload = _azure_scan(monkeypatch, [{"value": [], "nextLink": "/more"}], answers=more)
+    assert snap.azure_role_assignments == [] and _passes(payload) >= _AZ_RULES
+
+
+def test_names_from_the_tenant_do_not_forge_a_partial_read(monkeypatch):
+    """partial_reads trusts how a warning starts: a name in the tenant may only appear further on."""
+    forged = CHAINS_NOT_SEARCHED + "resource_permissions, sponsors."
+    snap, _ = _azure_scan(monkeypatch, [{"value": [{"subscriptionId": forged}, {"subscriptionId": "sub-a"}]}],
+                          identity=["isExplicit=False", f"/subscriptions/{forged}\n{forged}/x"])
+    assert any(forged in w for w in snap.warnings)
+    assert not {"resource_permissions", "sponsors"} & partial_reads(snap.warnings)
+
+
+@pytest.mark.parametrize("then", [{"value": []}, {"value": [{"subscriptionId": "sub-a"}]}], ids=["none", "one"])
+def test_a_failed_first_listing_does_not_hide_the_hidden_subscriptions(monkeypatch, then):
+    _, payload = _azure_scan(monkeypatch, [collector.CollectionError("GET /subscriptions -> 503"), then],
+                             identity=["isExplicit=True", _HIDDEN_UAMI])
+    assert not _passes(payload)
+
+
+def test_a_subscription_of_another_tenant_is_not_this_tenants_azure(monkeypatch):
+    """Azure Lighthouse: the list also names the customers' subscriptions, with their tenantId."""
+    other = {"subscriptionId": "sub-a", "tenantId": "99999999-9999-4999-8999-999999999999"}
+    _, payload = _azure_scan(monkeypatch, [{"value": [other]}])
+    assert not _passes(payload) & _AZ_RULES
+
+
+def test_an_answer_without_a_list_is_not_an_empty_list(monkeypatch):
+    _, payload = _azure_scan(monkeypatch, [{"value": [{"subscriptionId": "sub-a"}]}],
+                             answers={"/roleAssignments": {"error": {"code": "X"}}, "/accounts": {}})
+    assert not _passes(payload) & _AZ_RULES

@@ -20,6 +20,8 @@ AGENT_ID_UNREADABLE = "Entra Agent ID identities not read"
 CHAINS_NOT_SEARCHED = "Attack chains not fully searched, reads missing or partial: "
 
 
+# The one warning that is not about a missing read: what it names was never part of the scanned tenant
+OTHER_TENANTS = "Azure subscription(s) of other tenants left out of this scan"
 # How the warnings of the collector start: the only trace of a missing read when the chain rules did not run
 _PARTIAL_WARNINGS = {
     "Azure RBAC not read for": "azure_role_assignments",

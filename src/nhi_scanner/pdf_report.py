@@ -57,7 +57,7 @@ from .models import (
 from .readiness import agent_readiness
 from .commands import _command_part, is_safe_live, safe_remediation
 from .rules import RULES, Rule, RuleConfig
-from .snapshot import partial_reads
+from .snapshot import OTHER_TENANTS, partial_reads
 from .vendors import VENDOR_RULE, Vendor, summary_line, vendor_view
 
 # --------------------------------------------------------------------------- #
@@ -800,7 +800,8 @@ class _Report:
         c.setFont(SANS, 10)
         c.drawString(MARGIN, top - h - 20, "Microsoft Entra ID and Azure: service principals, app registrations, managed "
                                            "identities and AI agents.")
-        if self.missing_reads() or md.collection_warnings:
+        others = re.compile(r"\d+ " + re.escape(OTHER_TENANTS))
+        if self.missing_reads() or any(not others.fullmatch(w) for w in md.collection_warnings):
             c.drawString(MARGIN, top - h - 35, "Some reads are missing or partial: see Methodology & coverage.")
 
         c.setFillColor(colors.white)
@@ -1517,7 +1518,8 @@ class _Report:
                        "AuditLog.Read.All and Entra ID P1)", "cell"),
              self.para(ok if self.signins_known else ko, "cell")],
             [self.para("Azure Resource Manager", "cellb"),
-             self.para("Role assignments to service principals and managed identities across subscriptions",
+             self.para("Role assignments to service principals and managed identities, in the subscriptions the scanner's "
+                       "account can see",
                        "cell"), self.para(ko if not self.azure_known else "Partly read"
                                          if "azure_role_assignments" in self.partial else ok, "cell")],
         ]

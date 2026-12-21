@@ -1,16 +1,24 @@
 """Live collector wiring against canned Graph/ARM responses (no network)."""
 
 import copy
+import io
 import logging
 import sys
 import types
+from datetime import datetime, timezone
 
 import pytest
 import requests
+from pypdf import PdfReader
+from rich.console import Console
 
 from src.nhi_scanner import collector
+from src.nhi_scanner.demo import build_demo_snapshot
 from src.nhi_scanner.engine import run_scan
-from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED
+from src.nhi_scanner.pdf_report import write_pdf_report
+from src.nhi_scanner.report import render
+from src.nhi_scanner.rules import RULES
+from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, partial_reads
 
 TENANT = "11111111-1111-4111-8111-111111111111"
 GRAPH_SP = "22222222-0000-4000-8000-000000000001"
@@ -110,11 +118,11 @@ def test_collect_builds_a_scannable_snapshot(fake_backend):
     assert [a["id"] for a in snap.graph_app_role_assignments] == ["ara-1"]  # groups filtered out
     assert snap.signin_activity is None
     assert any("Sign-in activity unavailable" in w for w in snap.warnings)
-    assert snap.azure_role_assignments == []
+    assert snap.azure_role_assignments is None  # Azure listed no subscription: not the same as no roles
 
     payload = run_scan(snap)
     assert payload.metadata.tenant_id == TENANT
-    assert payload.metadata.collection_warnings == snap.warnings
+    assert payload.metadata.collection_warnings == [*snap.warnings, CHAINS_NOT_SEARCHED + "azure_role_assignments."]
     assert not any(r.startswith("NHI-DORM") for r in payload.metadata.rules_evaluated)
     assert ("NHI-PERM-001", "etl-runner") in {(f.rule_id, f.entity_name) for f in payload.findings}
     assert all(e.display_name != "Microsoft Graph" for e in payload.entities)
@@ -344,9 +352,10 @@ def test_owners_are_read_with_their_account_status_and_profiles_with_description
         assert {"description", "notes"} <= set(select.split(","))
 
 
-def test_each_read_records_when_it_finished(fake_backend):
+def test_each_read_records_when_it_finished(monkeypatch):
     from src.nhi_scanner import snapshot as s
 
+    _backend(monkeypatch, routes=_sub_routes("sub-a"))
     snap = collector.collect()
     assert {s.SRC_APPLICATIONS, s.SRC_SERVICE_PRINCIPALS, s.SRC_AGENT_IDENTITIES, s.SRC_SPONSORS,
             s.SRC_GRAPH_PERMISSIONS, s.SRC_DIRECTORY_ROLES, s.SRC_AZURE_RBAC} <= set(snap.read_at)
@@ -439,6 +448,7 @@ def test_a_subscription_azure_does_not_list_is_a_partial_read(monkeypatch, liste
     _backend(monkeypatch, routes=_managed_identity(resource) | _sub_routes(*listed) | _identity_routes(*listed))
     snap = collector.collect()
     assert snap.partial_reads == {"azure_role_assignments"}  # system-assigned: it has no federated credentials to miss
+    assert snap.mi_federated_credentials == {}
     assert any("1 subscription(s) this scan cannot see" in w and "sub-hidden" in w for w in snap.warnings)
     payload = run_scan(snap)
     assert not any(f.rule_id.startswith("NHI-CHAIN") for f in payload.findings)
@@ -451,14 +461,107 @@ def test_a_user_assigned_identity_in_a_hidden_subscription_also_hides_its_federa
     assert collector.collect().partial_reads == {"azure_role_assignments", "mi_federated_credentials"}
 
 
-def test_a_visible_subscription_or_a_tenant_without_azure_gets_no_chain_warning(monkeypatch, fake_backend):
+def test_only_a_visible_subscription_gets_no_chain_warning(monkeypatch, fake_backend):
     def chain_warnings():
         return [w for w in run_scan(collector.collect()).metadata.collection_warnings if w.startswith(CHAINS_NOT_SEARCHED)]
 
-    assert chain_warnings() == []  # no subscription and no managed identity: nothing says there is an Azure to read
+    [warning] = chain_warnings()  # no subscription listed: no Azure or no access, and the scan cannot tell which
+    assert "azure_role_assignments" in warning and "mi_federated_credentials" not in warning
     resource = "/subscriptions/SUB-A/resourcegroups/rg/providers/Microsoft.Web/sites/fn-billing"  # case differs
     _backend(monkeypatch, routes=_managed_identity(resource) | _sub_routes("sub-a") | _identity_routes("sub-a"))
     assert chain_warnings() == []
+
+
+def test_no_subscription_listed_is_never_a_pass(fake_backend, tmp_path):
+    """An account without Reader gets 200 and an empty list, like a tenant without Azure."""
+    snap = collector.collect()
+    assert snap.azure_role_assignments is None and snap.ai_accounts is None
+    assert snap.mi_federated_credentials == {}  # Entra shows no user-assigned identity: nothing to read there
+    assert not {collector.SRC_AZURE_RBAC, collector.SRC_AI_ACCOUNTS} & set(snap.read_at)
+    assert any(w.startswith("Azure RBAC not scanned: Azure listed no subscription of this tenant") and "Reader" in w for w in snap.warnings)
+    payload = run_scan(snap)
+    assert not {"NHI-RBAC-001", "NHI-RBAC-002", "NHI-SEC-007"} & set(payload.metadata.rules_evaluated)
+    # nobody's Azure roles look read: "not_applicable" is what an app without a service principal has
+    assert {e.record.azure_roles.status.value for e in payload.entities} <= {"not_read", "not_applicable"}
+    assert any(e.record.azure_roles.status == "not_read" for e in payload.entities)
+    write_pdf_report(payload, tmp_path / "r.pdf")
+    text = " ".join(" ".join(p.extract_text() for p in PdfReader(tmp_path / "r.pdf").pages).split())
+    assert "Skipped: Azure RBAC not scanned" in text and "Skipped: Azure AI accounts not read" in text
+
+
+def test_a_subscription_listed_and_empty_is_a_pass(monkeypatch):
+    _backend(monkeypatch, routes=_sub_routes("sub-a") | _identity_routes("sub-a") | {
+        "/subscriptions/sub-a/providers/Microsoft.CognitiveServices/accounts": {"value": []},
+        "/subscriptions/sub-a/providers/Microsoft.Authorization/roleAssignments": {"value": []}})
+    snap = collector.collect()
+    assert snap.azure_role_assignments == [] and snap.ai_accounts == [] and not snap.partial_reads
+    assert {"NHI-RBAC-001", "NHI-RBAC-002", "NHI-SEC-007"} <= set(run_scan(snap).metadata.rules_evaluated)
+
+
+def test_no_subscription_with_a_user_assigned_identity_leaves_its_federation_unread(monkeypatch):
+    resource = "/subscriptions/sub-hidden/resourcegroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/x"
+    _backend(monkeypatch, routes=_managed_identity(resource, explicit=True))
+    snap = collector.collect()
+    assert snap.azure_role_assignments is None and snap.mi_federated_credentials is None
+    assert any("sub-hidden" in w for w in snap.warnings)
+
+
+def test_a_hidden_subscription_leaves_the_ai_accounts_partly_read(monkeypatch):
+    resource = "/subscriptions/sub-hidden/resourcegroups/rg/providers/Microsoft.Web/sites/fn-billing"
+    _backend(monkeypatch, routes=_managed_identity(resource) | _sub_routes("sub-a") | _identity_routes("sub-a") | {
+        "/subscriptions/sub-a/providers/Microsoft.CognitiveServices/accounts": {"value": []}})
+    assert "ai_accounts" in partial_reads(run_scan(collector.collect()).metadata.collection_warnings)
+
+
+def test_a_refused_subscription_leaves_the_ai_accounts_partly_read(monkeypatch):
+    """Azure can refuse the roles of a subscription and still list the few accounts the scanner can see."""
+    _backend(monkeypatch, forbidden=("/subscriptions/sub-b/providers/Microsoft.Authorization",),
+             routes=_sub_routes("sub-a", "sub-b") | _identity_routes("sub-a", "sub-b") | {
+                 f"/subscriptions/{s}/providers/Microsoft.CognitiveServices/accounts": {"value": []} for s in ("sub-a", "sub-b")})
+    snap = collector.collect()
+    assert snap.ai_accounts == [] and "ai_accounts" in partial_reads(snap.warnings)
+
+
+def test_the_record_of_an_identity_in_a_hidden_subscription_does_not_say_none(monkeypatch):
+    resource = "/subscriptions/sub-hidden/resourcegroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/x"
+    _backend(monkeypatch, routes=_managed_identity(resource, explicit=True) | _sub_routes("sub-a") | _identity_routes("sub-a"))
+    record = next(e for e in run_scan(collector.collect()).entities if e.entity_id == MI_SP).record
+    assert record.federated_credentials.status == "not_read"
+    assert "may hold more roles" in record.azure_roles.note
+
+
+def test_subscriptions_of_other_tenants_are_left_out_and_counted(monkeypatch):
+    routes = _sub_routes("sub-a") | _identity_routes("sub-a")
+    routes["/subscriptions"] = {"value": [{"subscriptionId": "sub-a", "tenantId": TENANT.upper()},
+                                          {"subscriptionId": "sub-customer", "tenantId": "another-tenant"}]}
+    _backend(monkeypatch, routes=routes)  # reading sub-customer would fail: it has no route
+    snap = collector.collect()
+    assert [a["scope"] for a in snap.azure_role_assignments] == ["/subscriptions/sub-a"]
+    assert "1 Azure subscription(s) of other tenants left out of this scan" in snap.warnings
+
+
+def test_a_refused_list_of_subscriptions_does_not_name_hidden_ones(monkeypatch):
+    """Azure did not answer: that says nothing about which subscriptions the account can see."""
+    resource = "/subscriptions/sub-x/resourcegroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/x"
+    _backend(monkeypatch, forbidden=("/subscriptions",), routes=_managed_identity(resource, explicit=True))
+    snap = collector.collect()
+    assert snap.azure_role_assignments is None and snap.mi_federated_credentials is None and snap.ai_accounts is None
+    assert not any("cannot see" in w for w in snap.warnings) and not snap.partial_reads
+
+
+def test_a_tenant_given_as_a_domain_keeps_its_subscriptions(monkeypatch):
+    """When the organization cannot be read the tenant id is what the user typed: it matches no tenantId."""
+    routes = _sub_routes("sub-a") | _identity_routes("sub-a")
+    routes["/subscriptions"] = {"value": [{"subscriptionId": "sub-a", "tenantId": TENANT}]}
+    _backend(monkeypatch, forbidden=("/v1.0/organization",), routes=routes)
+    snap = collector.collect(tenant_id="contoso.onmicrosoft.com")
+    assert snap.tenant_id == "contoso.onmicrosoft.com" and len(snap.azure_role_assignments) == 1
+
+
+def test_a_subscription_that_refuses_everything_is_named_once_for_the_ai_accounts(monkeypatch):
+    _backend(monkeypatch, forbidden=("/subscriptions/sub-b/",), routes=_sub_routes("sub-a", "sub-b") | _identity_routes("sub-a") | {
+        "/subscriptions/sub-a/providers/Microsoft.CognitiveServices/accounts": {"value": []}})
+    assert len([w for w in collector.collect().warnings if w.startswith("AI accounts not read for")]) == 1
 
 
 def _many_owners():
@@ -520,3 +623,20 @@ def test_an_agent_identity_without_app_id_does_not_stop_the_scan(monkeypatch):
         del a["appId"]
     _backend(monkeypatch, routes={collector.AGENT_IDENTITIES: agents})
     assert "hr-onboarding" in _agents(run_scan(collector.collect()))
+
+
+def _console_without_findings(warnings, rules_evaluated=None):
+    payload = run_scan(build_demo_snapshot(datetime.now(timezone.utc)))
+    md = payload.metadata.model_copy(update={
+        "collection_warnings": warnings, "rules_evaluated": rules_evaluated or [r.rule_id for r in RULES]})
+    out = io.StringIO()
+    render(payload.model_copy(update={"findings": [], "metadata": md}), Console(file=out, width=200))
+    return " ".join(out.getvalue().split())
+
+
+def test_the_console_says_every_check_ran_only_when_it_did():
+    assert "No findings. Every check ran." in _console_without_findings([])
+    partly = _console_without_findings(["Azure RBAC not read for subscription x. [403]"])
+    skipped = _console_without_findings([], ["NHI-SEC-001"])
+    assert "No findings in what was read. 0 of" in partly and f"{len(RULES) - 1} of {len(RULES)} checks were skipped" in skipped
+    assert "Every check ran" not in partly + skipped

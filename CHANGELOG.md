@@ -31,6 +31,14 @@ permissions, or a saved payload with very long values, no longer stops the repor
 When a subscription, Exchange Online or SharePoint Online refuses to be read, the checks that depend on it say "None
 found, not all read" instead of "Pass".
 
+**An account that sees no Azure subscription.** Azure answers with an empty list, and the scan took it for "no roles":
+the Azure RBAC and Azure AI key checks said "Pass" without having read anything. They are now skipped, with a warning
+that asks for Reader; a tenant without Azure gets the same warning, because the two cannot be told apart. The list of
+subscriptions is read once for all the Azure checks, subscriptions of other tenants (Azure Lighthouse) are left out and
+counted in a warning, an answer without its list of results counts as not read, and the record of an identity says when
+its Azure roles or federated credentials were read only in part. The console no longer says "Clean tenant" when checks
+were skipped.
+
 **Remediation lines.** Only a newline ends a line of a remediation block now, and the Unicode line and paragraph
 separators, the bidirectional marks (U+061C included), the zero-width space and the byte order mark count as
 control characters: a name carrying U+2028 could otherwise start a line

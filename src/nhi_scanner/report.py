@@ -13,6 +13,8 @@ from rich.table import Table
 from rich.text import Text
 
 from .models import EntityType, Severity, ZetahScanPayload
+from .rules import RULES
+from .snapshot import partial_reads
 from .vendors import summary_line, vendor_view
 
 # Rows of each console table on a large tenant; the JSON payload always holds every one.
@@ -124,7 +126,12 @@ def render(payload: ZetahScanPayload, console: Console, tenant_name: str | None 
         console.print(f"Third-party vendors: {escape(vendors)} The PDF groups them by vendor.")
 
     if not payload.findings:
-        console.print("[bold green]No findings. Clean tenant.[/]")
+        skipped = len(RULES) - len(payload.metadata.rules_evaluated)
+        if skipped or partial_reads(payload.metadata.collection_warnings):
+            console.print(f"[bold yellow]No findings in what was read.[/] {skipped} of {len(RULES)} checks were skipped, and "
+                          "others may have seen only a part: the collection warnings say what is missing.")
+        else:
+            console.print("[bold green]No findings. Every check ran.[/]")
         return
 
     fnd = Table(title="Security findings", title_justify="left", expand=True, show_lines=True)

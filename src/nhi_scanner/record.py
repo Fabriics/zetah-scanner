@@ -284,7 +284,8 @@ def service_principal_record(
             status=NOT_APPLICABLE, note="Only user-assigned managed identities can hold federated credentials.")
     elif is_managed_identity:
         federation = (FederatedCredentialsSection(status=NOT_READ, note="Azure was not scanned or the identity could not be read.")
-                      if snap.mi_federated_credentials is None else
+                      if snap.mi_federated_credentials is None
+                      or "mi_federated_credentials" in snap.partial_reads and sp_id not in snap.mi_federated_credentials else
                       FederatedCredentialsSection(**_read(snap, SRC_FEDERATED_MI),
                                                   items=_federated(snap.mi_federated_credentials.get(sp_id, []), "managed_identity")))
     elif is_agent_id:
@@ -320,7 +321,10 @@ def service_principal_record(
     if snap.azure_role_assignments is None:
         azure = AzureRolesSection(status=NOT_READ, note="Azure RBAC was not scanned or could not be read.")
     else:
-        azure = AzureRolesSection(**_read(snap, SRC_AZURE_RBAC), items=index.azure_roles.get(sp_id, []))
+        azure = AzureRolesSection(
+            **_read(snap, SRC_AZURE_RBAC), items=index.azure_roles.get(sp_id, []),
+            note="Some subscriptions could not be read: this identity may hold more roles there."
+                 if "azure_role_assignments" in snap.partial_reads else None)
 
     return IdentityRecord(
         profile=ProfileSection(
