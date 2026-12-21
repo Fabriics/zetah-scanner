@@ -1,4 +1,5 @@
-from datetime import datetime, timezone
+import shlex
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -7,10 +8,15 @@ from pypdf import PdfReader
 from rich.console import Console
 
 from src.nhi_scanner.cli import main
+from src.nhi_scanner.commands import is_safe_live
 from src.nhi_scanner.demo import build_demo_snapshot
 from src.nhi_scanner.engine import run_scan
-from src.nhi_scanner.pdf_report import write_pdf_report
+from src.nhi_scanner.models import EntityType, FindingCategory
+from src.nhi_scanner.pdf_report import CODE_CHARS, _access_lines, _command_lines, _Report, write_pdf_report
 from src.nhi_scanner.report import render
+from src.nhi_scanner.rules import RULES
+from src.nhi_scanner.snapshot import _PARTIAL_WARNINGS, AGENT_ID_UNREADABLE
+from src.nhi_scanner.vendors import summary_line, vendor_view
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
 
@@ -135,7 +141,7 @@ def test_report_has_the_agent_id_readiness_page(demo_payload, tmp_path):
     _, text = pdf_text(write_pdf_report(demo_payload, tmp_path / "r.pdf"))
     text = " ".join(text.split())
     assert "Entra Agent ID readiness" in text and "Bring under governance first" in text
-    assert "Agents already on Entra Agent ID" in text and "No owner or sponsor" in text
+    assert "Agents already on Entra Agent ID" in text and "Nobody" in text
 
 
 def test_names_with_brackets_cannot_break_the_terminal_report(tmp_path, capsys):
@@ -202,15 +208,17 @@ def test_inventory_shows_access_and_credentials_of_every_identity(tmp_path):
     now = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
     out = write_pdf_report(run_scan(build_demo_snapshot(now), now=now), tmp_path / "r.pdf")
     text = " ".join(" ".join(p.extract_text() for p in PdfReader(str(out)).pages).split())
-    assert "Access & credentials" in text
+    assert "ACCESS & CREDENTIALS" in text
     assert "Credentials managed by Azure" in text
-    assert "1 owner account(s) disabled" in text
+    assert "1 account disabled" in text
     assert "Publisher's credentials not visible here" in text
 
 
 def test_attack_chain_steps_read_as_text(demo_payload, tmp_path):
     _, text = pdf_text(write_pdf_report(demo_payload, tmp_path / "c.pdf", "Demo Corp"))
     assert "Attack chain:" in text
+    flat = " ".join(text.split())
+    assert "WAY IN" in flat and "BREAK IT HERE" in flat and "WHERE IT ARRIVES" in flat
     assert "{'source'" not in text and "'read_at'" not in text  # nested proofs are written out, not as Python
 
 
@@ -232,3 +240,293 @@ def test_chain_checks_do_not_pass_when_a_read_was_missing(tmp_path):
     assert not any(f.rule_id.startswith("NHI-CHAIN") for f in payload.findings)
     _, text = pdf_text(write_pdf_report(payload, tmp_path / "gap.pdf"))
     assert " ".join(text.split()).count("None found, not all read") == 2
+
+
+@pytest.mark.parametrize("steps", [
+    "a string", [], [None], [{"text": "x"}], [{"text": 3, "proofs": []}], [{"text": "not in the finding", "proofs": []}],
+    [{"text": "1", "proofs": ["x"]}], [{"text": "1", "proofs": []}] * 400,
+])
+def test_a_chain_in_another_shape_is_shown_as_text(demo_payload, tmp_path, steps):
+    """A saved payload can carry any evidence: the report falls back to the text of the finding, and never stops."""
+    p = demo_payload.model_copy(deep=True)
+    for f in p.findings:
+        if f.rule_id.startswith("NHI-CHAIN"):
+            f.evidence = {"cut_step": {"a": 1}, "steps": steps}
+    _, text = pdf_text(write_pdf_report(p, tmp_path / "odd.pdf"))
+    flat = " ".join(text.split())
+    assert "WAY IN" not in flat and "GitHub Actions can sign in as" in flat
+
+
+def test_a_step_that_is_not_proven_says_so(demo_payload, tmp_path):
+    p = demo_payload.model_copy(deep=True)
+    chain = next(f for f in p.findings if f.rule_id == "NHI-CHAIN-001")
+    chain.evidence["steps"][0]["proven"] = None
+    _, text = pdf_text(write_pdf_report(p, tmp_path / "hyp.pdf"))
+    assert "WAY IN, NOT PROVEN" in " ".join(text.split())
+
+
+def test_names_cannot_hide_or_reorder_text(demo_payload, tmp_path):
+    p = demo_payload.model_copy(deep=True)
+    p.entities[0].display_name = "Łódź\u202egnp.exe\u200b\x07\u00adend"
+    _, text = pdf_text(write_pdf_report(p, tmp_path / "bidi.pdf", "\u202eevil " + "W" * 400))
+    assert "Łódź?gnp.exe???end" in "".join(text.split("\n"))  # Latin letters are drawn, controls are not
+    assert not any(c in text for c in "\u202e\u200b\x07\u00ad")
+
+
+def test_the_cover_says_what_to_do_first(demo_payload):
+    from src.nhi_scanner.pdf_report import _Report  # noqa: PLC0415
+
+    p = demo_payload.model_copy(deep=True)
+    n = p.metadata.summary_counts.by_severity
+    said = []
+    for counts in ((2, 5, 1, 0), (1, 0, 0, 0), (0, 3, 1, 1), (0, 0, 2, 1), (0, 0, 0, 0)):
+        n.critical, n.high, n.medium, n.low = counts
+        said.append(_Report(p, "x").headline())
+    assert said == ["2 critical findings need action now.", "1 critical finding needs action now.",
+                    "No critical finding, 3 high to fix within 30 days.",
+                    "No critical or high finding, 3 smaller to schedule.", "No finding in the checks that ran."]
+
+
+def test_the_report_uses_its_own_fonts_and_ships_their_licence(demo_payload, tmp_path):
+    reader, text = pdf_text(write_pdf_report(demo_payload, tmp_path / "f.pdf"))
+    used = {str(f.get_object()["/BaseFont"]) for page in reader.pages for f in page["/Resources"]["/Font"].values()}
+    assert any("Inter-Bold" in u for u in used) and any("JetBrainsMono" in u for u in used)
+    assert "·" not in text
+    licence = Path("src/nhi_scanner/fonts/OFL.txt").read_text()
+    assert "SIL OPEN FONT LICENSE Version 1.1" in licence and "JetBrains Mono" in licence
+
+
+# --------------------------------------------------------------------------- #
+# What the report says to decide, and what it says when something was not read
+# --------------------------------------------------------------------------- #
+
+USER = "#microsoft.graph.user"
+
+
+def _report(snap):
+    p = run_scan(snap, now=NOW)
+    return p, _Report(p, "x")
+
+
+def _sp(snap, name):
+    return next(s for s in snap.service_principals if s["displayName"] == name)
+
+
+def _entity(p, name, *kinds):
+    kinds = kinds or (EntityType.SERVICE_PRINCIPAL, EntityType.AI_AGENT, EntityType.MANAGED_IDENTITY)
+    return next(e for e in p.entities if e.display_name == name and e.entity_type in kinds)
+
+
+def _advice(r, e):
+    return " ".join(r.decide(r.by_entity[e.entity_id][0], e) if r.by_entity[e.entity_id] else
+                    [r.who_decides(e), r.before_changing(e) or ""])
+
+
+@pytest.mark.parametrize("last", [None, NOW - timedelta(days=10), NOW - timedelta(days=200)])
+def test_the_report_never_says_to_disable_a_microsoft_service(last):
+    p, r = _report(build_demo_snapshot(NOW))
+    e = _entity(p, "Office 365 Exchange Online")
+    e.last_sign_in = last
+    text = _advice(r, e)
+    assert "disable" not in text and "Microsoft service" in text and "Recommended:" in text
+
+
+@pytest.mark.parametrize("days,says", [
+    (-3, "later than the scan"), (0, "something uses it"), (6, "something uses it"), (7, "monthly or quarterly"),
+    (8, "monthly or quarterly"), (89, "monthly or quarterly"), (90, "disable it first"), (400, "disable it first"),
+])
+def test_only_a_long_silence_suggests_to_disable(days, says):
+    p, r = _report(build_demo_snapshot(NOW))
+    e = _entity(p, "payments-api")
+    e.last_sign_in = p.metadata.scan_timestamp - timedelta(days=days)
+    text = r.before_changing(e)
+    assert says in text and ("disable" in text) == (says == "disable it first")
+
+
+def _person(name, enabled=True, kind=USER):
+    return {"@odata.type": kind, "id": f"id-{name}", "userPrincipalName": name if kind == USER else None,
+            "displayName": name, "accountEnabled": enabled}
+
+
+@pytest.mark.parametrize("owners,says,never", [
+    ([_person("gone@x", False)], "every recorded owner is disabled", "Decide with"),
+    ([_person("gone@x", False), _person("here@x")], "Decide with here@x. The account of gone@x is disabled.", "every"),
+    ([_person("robot", True, "#microsoft.graph.servicePrincipal")], "No person answers for this identity, only robot",
+     "Decide with"),
+    ([], "Nobody answers for this identity", "Decide with"),
+])
+def test_the_decision_goes_to_a_person_who_can_answer(owners, says, never):
+    snap = build_demo_snapshot(NOW)
+    sp = _sp(snap, "legacy-hr-sync")
+    for o in [sp, *(a for a in snap.applications if a["appId"] == sp["appId"])]:
+        o["owners"] = owners
+    p, r = _report(snap)
+    text = _advice(r, _entity(p, "legacy-hr-sync"))
+    assert says in text and never not in text
+
+
+def test_an_active_sponsor_answers_when_the_owner_is_disabled():
+    snap = build_demo_snapshot(NOW)
+    agent = next(a for a in snap.service_principals if a["displayName"] == "Procurement Agent")
+    agent["owners"], agent["sponsors"] = [_person("gone@x", False)], [_person("sponsor@x")]
+    p, r = _report(snap)
+    e = _entity(p, "Procurement Agent")
+    assert "Decide with sponsor@x. The account of gone@x is disabled." in r.who_decides(e)
+    assert "sponsor@x, gone@x (account disabled)" in r.involved(e)
+
+
+def test_what_cannot_be_disabled_is_not_told_to_be():
+    snap = build_demo_snapshot(NOW)
+    _sp(snap, "legacy-hr-sync")["accountEnabled"] = False
+    app_id = _sp(snap, "marketing-analytics-poc")["appId"]
+    snap.service_principals = [s for s in snap.service_principals if s.get("appId") != app_id]
+    p, r = _report(snap)
+    off, app = _entity(p, "legacy-hr-sync"), _entity(p, "marketing-analytics-poc", EntityType.APP_REGISTRATION)
+    assert "already disabled" in r.before_changing(off) and "<b>disabled</b>" in r.involved(off)
+    assert "no service principal in this tenant" in r.before_changing(app) and "no sign-in recorded" not in r.involved(app)
+
+
+def test_a_sign_in_that_was_not_read_is_never_none():
+    snap = build_demo_snapshot(NOW)
+    for a in snap.service_principals:
+        if a["displayName"] == "Procurement Agent":
+            a["appId"] = None  # the sign-in report is keyed by application
+    p, r = _report(snap)
+    e = _entity(p, "Procurement Agent")
+    assert "not read" in r.before_changing(e) and "sign-ins not read" in r.involved(e) and r.last_seen(e) == "Not read"
+    snap.signin_activity = None
+    p, r = _report(snap)
+    e = _entity(p, "payments-api")
+    assert "not read" in r.before_changing(e) and r.last_seen(e) == "Not read"
+
+
+def test_permissions_credentials_and_sponsors_not_read_never_look_empty():
+    snap = build_demo_snapshot(NOW)
+    snap.app_federated_credentials = None
+    for a in snap.service_principals:
+        if a["displayName"] == "Sales Outreach Agent":
+            a.pop("sponsors", None)
+            a["owners"] = []
+    p, r = _report(snap)
+    vendor, agent = _entity(p, "Acme Backup for SharePoint"), _entity(p, "Sales Outreach Agent")
+    assert "No Graph permissions or roles" in _access_lines(vendor, NOW)  # it holds Sites.FullControl.All
+    assert "Blueprint credentials not read" in _access_lines(agent, NOW)
+    assert "federated credentials not read" in _access_lines(_entity(p, "Helpdesk Assistant"), NOW)[-1]
+    assert "No credentials" not in str([_access_lines(e, NOW) for e in p.entities])
+    assert r.owner_cell(agent, 90) == "Sponsors not read" and "were not read" in r.who_decides(agent)
+
+
+def test_a_check_that_did_not_run_is_not_a_zero(tmp_path):
+    snap = build_demo_snapshot(NOW)
+    snap.signin_activity = snap.azure_role_assignments = snap.mi_federated_credentials = snap.ai_accounts = None
+    snap.graph_app_role_assignments = None
+    p, r = _report(snap)
+    assert r.checked(FindingCategory.AZURE_RBAC_PRIVILEGE) == r.checked(FindingCategory.DORMANT_NHI) == "none"
+    assert r.checked(FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS) == "some"
+    text = " ".join(pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))[1].split())
+    assert text.count("Not checked") >= 2 and "so what they can do is unknown" in text
+
+
+@pytest.mark.parametrize("command", [
+    "az role assignment delete --ids " + "/a" * 150 + " --yes",
+    "az rest --method PATCH --url https://graph.microsoft.com/v1.0/x --body '" + '{"a": "b c", ' * 30 + "}'",
+    'az rest --method PATCH --url "https://graph.microsoft.com/v1.0/' + "x y" * 120 + '" --body "' + "z" * 200 + '"',
+    "az ad app show --id " + "word " * 60 + "# " + "why this is here " * 20,
+])
+def test_a_wrapped_command_still_runs_as_one(command):
+    assert is_safe_live(command)
+    lines = _command_lines(command)
+    assert len(lines) > 1 and max(map(len, lines)) <= CODE_CHARS
+    live = [ln for ln in lines if not ln.startswith("# ")]
+    assert all(ln.endswith("\\") for ln in live[:-1]) and not live[-1].endswith("\\")
+    assert all(ln.count("'") % 2 == 0 for ln in live)  # no break inside single quotes, where a backslash is text
+    held = _command_lines("# " + command)  # left for the reader to enable: the same once one "#" is removed
+    assert len(held) > 1 and all(ln.startswith("# ") and len(ln) <= CODE_CHARS for ln in held)
+    enabled = "\n".join(ln[2:] for ln in held).replace("\\\n", "").split("\n")[0]
+    assert shlex.split(enabled) == shlex.split(command, comments=True)
+    # a shell drops a backslash with its newline: what is left are the words of the original command
+    assert shlex.split("\n".join(live).replace("\\\n", "")) == shlex.split(command, comments=True)
+
+
+@pytest.mark.parametrize("last", [None, NOW - timedelta(days=200)])
+@pytest.mark.parametrize("name,says", [
+    ("Finance Copilot Agent", "accepts other tenants"), ("func-invoice-processor", "whoever runs the Azure resource"),
+])
+def test_silence_is_no_reason_to_disable_what_the_dormancy_rules_skip(name, says, last):
+    p, r = _report(build_demo_snapshot(NOW))
+    e = _entity(p, name)
+    e.last_sign_in = last
+    assert says in r.before_changing(e) and "disable" not in r.before_changing(e)
+
+
+def test_long_names_of_sponsors_do_not_stop_the_report(tmp_path):
+    snap = build_demo_snapshot(NOW)
+    agent = next(a for a in snap.service_principals if a["displayName"] == "Sales Outreach Agent")
+    agent["sponsors"] = [{"@odata.type": "#microsoft.graph.group", "id": f"g{i}", "displayName": f"{i}" + "W" * 255}
+                         for i in range(4)]
+    assert write_pdf_report(run_scan(snap, now=NOW), tmp_path / "r.pdf").exists()
+
+
+def test_apis_that_refused_never_make_a_vendor_look_harmless(tmp_path):
+    snap = build_demo_snapshot(NOW)
+    snap.resource_app_role_assignments = dict.fromkeys(snap.resource_app_role_assignments)
+    snap.delegated_permission_grants = None
+    p, r = _report(snap)
+    apps = [a for v in vendor_view(p) for a in v.apps]
+    assert apps and not any(a.all_apis_read or a.delegated_read for a in apps)
+    assert "there may be more" in summary_line(vendor_view(p))
+    text = " ".join(pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))[1].split())
+    assert "None on Microsoft Graph Exchange or SharePoint not read" in text and "None tenant-wide" not in text
+
+
+@pytest.mark.parametrize("graph", [True, False])
+def test_a_subscription_that_refused_is_not_a_pass(graph, tmp_path):
+    snap = build_demo_snapshot(NOW)
+    snap.azure_role_assignments, snap.partial_reads = [], {"azure_role_assignments"}
+    snap.warnings = ["Azure RBAC not read for subscription x. [403]"]
+    if not graph:  # then the chain rules do not run, and only the warning of the collector says it
+        snap.graph_app_role_assignments = None
+    p, r = _report(snap)
+    rules = {x.rule_id: x for x in RULES}
+    assert not r.read_in_full(rules["NHI-RBAC-001"]) and r.read_in_full(rules["NHI-SEC-001"])
+    assert r.checked(FindingCategory.AZURE_RBAC_PRIVILEGE) == "some"
+    text = " ".join(pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))[1].split())
+    assert "takeover rights, not all read" in text and "Azure partly read" in text
+
+
+def test_takeover_rights_without_azure_say_they_are_partial(tmp_path):
+    snap = build_demo_snapshot(NOW)
+    snap.azure_role_assignments = None
+    p, _ = _report(snap)
+    text = " ".join(pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))[1].split())
+    assert "takeover rights, not all read" in text
+
+
+@pytest.mark.parametrize("warning,partial,whole", [
+    (AGENT_ID_UNREADABLE + " (needs AgentIdentity.Read.All); [403]",
+     {"NHI-AGENT-001", "NHI-AGENT-002", "NHI-PERM-001", "NHI-PERM-002", "NHI-PERM-003", "NHI-RBAC-001", "NHI-RBAC-002"},
+     {"NHI-SEC-001", "NHI-PERM-004"}),
+    ("Sponsors of Entra Agent ID identities not readable for 2 agents", {"NHI-AGENT-001"}, {"NHI-AGENT-002", "NHI-PERM-001"}),
+    ("Federated credentials of app registrations not read (needs Application.Read.All)", {"NHI-SEC-006"}, {"NHI-SEC-001"}),
+    ("Federated credentials of managed identities not read: 403", {"NHI-SEC-006"}, {"NHI-SEC-001"}),
+    ("Managed identity federated credentials not read for subscription x. [403]", {"NHI-SEC-006"}, {"NHI-SEC-001"}),
+    ("AI accounts not read for subscription x. [403]", {"NHI-SEC-007"}, {"NHI-CHAIN-001", "NHI-SEC-006"}),
+])
+def test_a_read_that_failed_marks_every_check_that_rests_on_it(warning, partial, whole):
+    snap = build_demo_snapshot(NOW)
+    snap.warnings = [warning]
+    _, r = _report(snap)
+    rules = {x.rule_id: x for x in RULES}
+    assert not [i for i in partial if r.read_in_full(rules[i])] and not [i for i in whole if not r.read_in_full(rules[i])]
+
+
+def test_the_warnings_the_report_looks_for_are_the_ones_the_collector_writes():
+    source = Path("src/nhi_scanner/collector.py").read_text(encoding="utf-8")
+    for start in _PARTIAL_WARNINGS:
+        assert start in source or start == AGENT_ID_UNREADABLE and "{AGENT_ID_UNREADABLE}" in source
+
+
+def test_a_run_of_continued_lines_longer_than_a_page_does_not_stop_the_report(demo_payload, tmp_path):
+    p = demo_payload.model_copy(deep=True)
+    p.findings[0].remediation_cli = "\n".join(["# note \\"] * 59 + ["# end"])
+    assert write_pdf_report(p, tmp_path / "r.pdf").exists()

@@ -29,7 +29,10 @@ from . import __version__, owasp
 
 
 def _to_utc(value: datetime) -> datetime:
-    return value.astimezone(timezone.utc)
+    try:
+        return value.astimezone(timezone.utc)
+    except OverflowError as exc:  # year 1 or 9999 pushed over the edge by its offset
+        raise ValueError("the date is outside the calendar once converted to UTC") from exc
 
 
 # ISO 8601, always UTC, always serialised with a trailing "Z".

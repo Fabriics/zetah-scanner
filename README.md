@@ -35,7 +35,7 @@ python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
 
 On Windows, use `.venv\Scripts\pip` and `.venv\Scripts\python`.
 
-`--demo` scans a synthetic tenant (23 identities, 5 AI agents, 30 findings) through exactly the same
+`--demo` scans a synthetic tenant (28 identities, 6 AI agents, 43 findings) through exactly the same
 code path as a live scan. The output is in [`examples/`](examples/): a PDF report and the JSON payload.
 
 ## Entra Agent ID readiness
@@ -153,6 +153,10 @@ managed identity of the tenant lives there, so give the scanner Reader on all of
 `src/nhi_scanner/chains.py`, written as facts plus rules so that a new kind of door or link does not change the
 search.
 
+In the PDF the chain is drawn step by step, with the read behind each step and the link to break.
+
+![An attack chain in the report](examples/attack-chain.png)
+
 Findings are scored into a 0-100 hygiene score; the PDF explains the scoring and the limitations. Attack chains are
 not scored again: they join findings the score already counts.
 
@@ -237,4 +241,5 @@ Issues and pull requests are welcome. Please report vulnerabilities privately, a
 
 Apache License 2.0, see [LICENSE](LICENSE). This is an independent project, not affiliated with or
 endorsed by Microsoft. Microsoft, Microsoft Entra and Azure are trademarks of the Microsoft group of
-companies.
+companies. The fonts in `src/nhi_scanner/fonts/` (Inter and JetBrains Mono) are under the SIL Open Font License 1.1,
+in [OFL.txt](src/nhi_scanner/fonts/OFL.txt).

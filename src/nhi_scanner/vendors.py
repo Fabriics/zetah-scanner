@@ -14,7 +14,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Optional
 
-from .models import NHIEntity, SecurityFinding, Severity, ZetahScanPayload
+from .models import NHIEntity, SectionStatus, SecurityFinding, Severity, ZetahScanPayload
+from .snapshot import partial_reads
 
 VENDOR_RULE = "NHI-PERM-004"
 _SEVERITIES = {s.value: s for s in Severity}
@@ -44,6 +45,9 @@ class VendorApp:
     # delegated consents: scopes, and whether an administrator consented for every user
     delegated_scopes: int = 0
     delegated_all_users: bool = False
+    delegated_read: bool = True
+    # False when Exchange Online or SharePoint Online refused: the permissions above are then only a part
+    all_apis_read: bool = True
 
     @property
     def writes(self) -> list[VendorPermission]:
@@ -82,6 +86,7 @@ def vendor_view(payload: ZetahScanPayload) -> list[Vendor]:
     """Every third-party app in scope, grouped by its publisher's tenant, the most exposed vendor first."""
     findings = {f.entity_id: f for f in payload.findings if f.rule_id == VENDOR_RULE}
     permissions_read = VENDOR_RULE in payload.metadata.rules_evaluated
+    all_apis_read = "resource_permissions" not in partial_reads(payload.metadata.collection_warnings)
     vendors: dict[str, Vendor] = {}
     for e in payload.entities:
         if not is_third_party(e):
@@ -99,6 +104,8 @@ def vendor_view(payload: ZetahScanPayload) -> list[Vendor]:
             finding=f,
             delegated_scopes=len(consents),
             delegated_all_users=any(c.all_users for c in consents),
+            delegated_read=e.record is not None and e.record.delegated_permissions.status is not SectionStatus.NOT_READ,
+            all_apis_read=all_apis_read,
         ))
     for v in vendors.values():
         v.publishers.sort()
@@ -116,8 +123,13 @@ def summary_line(vendors: list[Vendor]) -> Optional[str]:
     if not vendors:
         return None
     apps = sum(len(v.apps) for v in vendors)
+    found = f"{apps} third-party app(s) from {len(vendors)} vendor(s)"
+    if all(a.permissions is None for v in vendors for a in v.apps):
+        return f"{found}. Their application permissions were not read in this scan, so what they can do is unknown."
     exposed = [v for v in vendors if v.worst]
     writes = sum(v.write_count for v in vendors)
-    return (f"{apps} third-party app(s) from {len(vendors)} vendor(s); {len(exposed)} vendor(s) hold tenant-wide "
-            f"application permissions, with {writes} permission(s) that can write or send.")
+    return (f"{found}; {len(exposed)} vendor(s) hold tenant-wide "
+            f"application permissions, with {writes} permission(s) that can write or send."
+            + ("" if all(a.all_apis_read for v in vendors for a in v.apps) else
+               " Exchange Online or SharePoint Online permissions were not read, so there may be more."))
 
