@@ -15,7 +15,7 @@ from src.nhi_scanner.models import EntityType, FindingCategory
 from src.nhi_scanner.pdf_report import CODE_CHARS, _access_lines, _command_lines, _Report, write_pdf_report
 from src.nhi_scanner.report import render
 from src.nhi_scanner.rules import RULES
-from src.nhi_scanner.snapshot import _PARTIAL_WARNINGS, AGENT_ID_UNREADABLE
+from src.nhi_scanner.snapshot import _PARTIAL_WARNINGS, AGENT_ID_UNREADABLE, OTHER_TENANTS
 from src.nhi_scanner.vendors import summary_line, vendor_view
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
@@ -530,3 +530,14 @@ def test_a_run_of_continued_lines_longer_than_a_page_does_not_stop_the_report(de
     p = demo_payload.model_copy(deep=True)
     p.findings[0].remediation_cli = "\n".join(["# note \\"] * 59 + ["# end"])
     assert write_pdf_report(p, tmp_path / "r.pdf").exists()
+
+
+def test_subscriptions_of_other_tenants_are_not_a_missing_read_on_the_cover(demo_payload, tmp_path):
+    def cover(*warnings):
+        p = demo_payload.model_copy(deep=True)
+        p.metadata.collection_warnings = list(warnings)
+        return PdfReader(write_pdf_report(p, tmp_path / "r.pdf")).pages[0].extract_text()
+
+    left_out = f"2 {OTHER_TENANTS}"
+    assert "Some reads are missing" not in cover(left_out)
+    assert "Some reads are missing" in cover(left_out, "AI accounts not read for subscription x. [403]")

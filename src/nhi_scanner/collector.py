@@ -27,6 +27,7 @@ from requests.compat import urlsplit  # the read-only test bans urllib imports: 
 
 from .snapshot import (
     AGENT_ID_UNREADABLE,
+    OTHER_TENANTS,
     RESOURCE_APIS,
     SRC_AGENT_IDENTITIES,
     SRC_APPLICATIONS,
@@ -136,6 +137,15 @@ class CollectionError(RuntimeError):
     pass
 
 
+class NoSubscription(CollectionError):
+    """Azure answered, and listed no subscription: a tenant without Azure and an account without access to it get the
+    same empty list, so it is never taken for "no roles"."""
+
+    def __init__(self) -> None:
+        super().__init__("Azure listed no subscription of this tenant for this account. It needs Reader on them, unless the tenant "
+                         "has no Azure")
+
+
 class _Http:
     """Thin authenticated client with paging and back-off on 429/5xx and network errors."""
 
@@ -235,7 +245,7 @@ class _Http:
     def _pages(self, page: dict[str, Any]) -> Iterator[dict[str, Any]]:
         seen: set[str] = set()
         while True:
-            rows = page.get("value", [])
+            rows = page.get("value")  # an answer without it is not an empty list
             if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
                 raise CollectionError("a page of results is not a list of objects")
             yield from rows
@@ -336,10 +346,29 @@ def _complete_owners(
         warnings.append(f"Owners beyond the first {EXPAND_LIMIT} not read for {len(failed)} identities. [{failed[0]}]")
 
 
-def _hidden_subscriptions(sps: list[dict[str, Any]], seen: set[str]) -> dict[str, bool]:
+def _list_subscriptions(arm: _Http, tenant_id: str, warnings: list[str]) -> list[dict[str, Any]]:
+    """The subscriptions of the scanned tenant the scanner's account can access. Azure Lighthouse adds to the list
+    those other tenants delegated to it: they say nothing about this one."""
+    listed = list(arm.paged("/subscriptions", {"api-version": "2022-12-01"}))
+    known = re.fullmatch(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", tenant_id)  # it can be a domain name
+    own = [s for s in listed if not known or str(s.get("tenantId") or tenant_id).lower() == tenant_id.lower()]
+    if len(own) < len(listed):
+        warnings.append(f"{len(listed) - len(own)} {OTHER_TENANTS}")
+    if not own:
+        raise NoSubscription
+    return own
+
+
+def _may_be_user_assigned(sp: dict[str, Any]) -> bool:
+    """A managed identity Entra does not mark as system-assigned: only a user-assigned one holds federated credentials."""
+    return sp.get("servicePrincipalType") == "ManagedIdentity" and "isExplicit=False" not in (sp.get("alternativeNames") or [])
+
+
+def _hidden_subscriptions(sps: list[dict[str, Any]], subs: list[dict[str, Any]]) -> dict[str, bool]:
     """Subscriptions Azure did not list, known because a managed identity of the tenant lives there: subscription id
     -> whether one of them is user-assigned. Azure lists only what the scanner's account can access, and says nothing
     about the rest."""
+    seen = {str(sub.get("subscriptionId")).lower() for sub in subs}
     hidden: dict[str, bool] = {}
     for sp in sps:
         if sp.get("servicePrincipalType") != "ManagedIdentity":
@@ -530,13 +559,23 @@ def collect(
     ai_accounts: Optional[list[dict[str, Any]]] = None
     if include_azure_rbac:
         progress("Azure RBAC role assignments")
-        seen: set[str] = set()
+        arm = _Http(credential, f"{ARM}/.default", ARM, tenant_id)
+        # One listing for the three reads below: read again, it could answer differently and make one of them look whole.
+        subs: list[dict[str, Any]] = []
+        unlisted: Optional[Exception] = None
         try:
-            azure = _collect_azure_rbac(_Http(credential, f"{ARM}/.default", ARM, tenant_id), warnings, partial_reads, seen)
-            read_at[SRC_AZURE_RBAC] = _now()
+            subs = _list_subscriptions(arm, org["id"], warnings)
         except Exception as exc:  # noqa: BLE001 — Azure is optional; never fail the Entra scan
-            warnings.append(f"Azure RBAC not scanned: {exc}")
-        hidden = _hidden_subscriptions(sps, seen) if azure is not None or seen else {}
+            unlisted = exc
+            warnings.append(f"Azure RBAC not scanned: {exc}. Azure AI accounts are not read either.")
+        hidden = _hidden_subscriptions(sps, subs) if subs or isinstance(unlisted, NoSubscription) else {}
+        refused: set[str] = set()
+        if subs:
+            try:
+                azure = _collect_azure_rbac(arm, subs, warnings, partial_reads, refused)
+                read_at[SRC_AZURE_RBAC] = _now()
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f"Azure RBAC not scanned: {exc}")
         if hidden:
             partial_reads.add("azure_role_assignments")
             if any(hidden.values()):
@@ -547,16 +586,26 @@ def collect(
             )
         progress("Federated credentials of user-assigned managed identities")
         try:
-            mi_fic = _collect_mi_federation(_Http(credential, f"{ARM}/.default", ARM, tenant_id), warnings, partial_reads)
+            if subs:
+                mi_fic = _collect_mi_federation(arm, subs, warnings, partial_reads)
+            elif isinstance(unlisted, NoSubscription) and not any(_may_be_user_assigned(sp) for sp in sps):
+                mi_fic = {}  # Entra shows no identity that could hold one: "none" is the answer
+            else:
+                raise unlisted or NoSubscription()
             read_at[SRC_FEDERATED_MI] = _now()
         except Exception as exc:  # noqa: BLE001 — same as Azure RBAC: optional
             warnings.append(f"Federated credentials of managed identities not read: {exc}")
         progress("Azure OpenAI and AI Services accounts")
-        try:
-            ai_accounts = _collect_ai_accounts(_Http(credential, f"{ARM}/.default", ARM, tenant_id), warnings)
-            read_at[SRC_AI_ACCOUNTS] = _now()
-        except Exception as exc:  # noqa: BLE001 — optional
-            warnings.append(f"Azure OpenAI and AI Services accounts not read: {exc}")
+        if subs:
+            try:
+                ai_accounts = _collect_ai_accounts(arm, subs, warnings)
+                read_at[SRC_AI_ACCOUNTS] = _now()
+                # a subscription that refused its roles may still list the few accounts the scanner can see
+                said = {s for s in refused if any(w.startswith(f"AI accounts not read for subscription {s}.") for w in warnings)}
+                if hidden or refused - said:
+                    warnings.append("AI accounts not read for every subscription: some are refused or not visible to this scan")
+            except Exception as exc:  # noqa: BLE001 — optional
+                warnings.append(f"Azure OpenAI and AI Services accounts not read: {exc}")
 
     return TenantSnapshot(
         tenant_id=org["id"],
@@ -621,10 +670,11 @@ def _read_app_federation(graph: _Http, apps: list[dict[str, Any]]) -> dict[str, 
     return {app["id"]: out[app["id"]] for app in apps}
 
 
-def _collect_mi_federation(arm: _Http, warnings: list[str], partial: set[str]) -> dict[str, list[dict[str, Any]]]:
+def _collect_mi_federation(
+    arm: _Http, subs: list[dict[str, Any]], warnings: list[str], partial: set[str],
+) -> dict[str, list[dict[str, Any]]]:
     """Federated credentials of every user-assigned managed identity, keyed by its service principal id."""
     out: dict[str, list[dict[str, Any]]] = {}
-    subs = list(arm.paged("/subscriptions", {"api-version": "2022-12-01"}))
     unreadable = 0
     for sub in subs:
         try:
@@ -648,15 +698,14 @@ def _collect_mi_federation(arm: _Http, warnings: list[str], partial: set[str]) -
             unreadable += 1
             partial.add("mi_federated_credentials")
             warnings.append(f"Managed identity federated credentials not read for subscription {sub['subscriptionId']}. [{exc}]")
-    if subs and unreadable == len(subs):
+    if unreadable == len(subs):
         raise CollectionError("no subscription could be read")
     return out
 
 
-def _collect_ai_accounts(arm: _Http, warnings: list[str]) -> list[dict[str, Any]]:
+def _collect_ai_accounts(arm: _Http, subs: list[dict[str, Any]], warnings: list[str]) -> list[dict[str, Any]]:
     """Azure OpenAI and AI Services accounts, with how they accept authentication. Keys themselves are never read."""
     out: list[dict[str, Any]] = []
-    subs = list(arm.paged("/subscriptions", {"api-version": "2022-12-01"}))
     unreadable = 0
     for sub in subs:
         try:
@@ -678,19 +727,17 @@ def _collect_ai_accounts(arm: _Http, warnings: list[str]) -> list[dict[str, Any]
                 "public_network_access": props.get("publicNetworkAccess"),
                 "network_default_action": (props.get("networkAcls") or {}).get("defaultAction"),
             })
-    if subs and unreadable == len(subs):
+    if unreadable == len(subs):
         raise CollectionError("no subscription could be read")
     return out
 
 
 def _collect_azure_rbac(
-    arm: _Http, warnings: list[str], partial: set[str], seen: set[str],
+    arm: _Http, subs: list[dict[str, Any]], warnings: list[str], partial: set[str], refused: set[str],
 ) -> list[dict[str, Any]]:
-    """Role assignments of every readable subscription; one unreadable subscription only costs a warning. ``seen``
-    gets the id of every subscription Azure listed."""
+    """Role assignments of every readable subscription; one unreadable subscription only costs a warning and
+    its id in ``refused``."""
     out: dict[str, dict[str, Any]] = {}
-    subs = list(arm.paged("/subscriptions", {"api-version": "2022-12-01"}))
-    seen.update(str(sub.get("subscriptionId")).lower() for sub in subs)
     unreadable = 0
     for sub in subs:
         base = f"/subscriptions/{_seg(sub.get('subscriptionId'))}/providers/Microsoft.Authorization"
@@ -703,6 +750,7 @@ def _collect_azure_rbac(
         except CollectionError as exc:
             unreadable += 1
             partial.add("azure_role_assignments")
+            refused.add(str(sub.get("subscriptionId")))
             warnings.append(f"Azure RBAC not read for subscription {sub['subscriptionId']}. [{exc}]")
             continue
         for ra in assignments:
@@ -719,6 +767,6 @@ def _collect_azure_rbac(
                 # None when the assignment has no condition; a condition can narrow which roles it may grant
                 "condition": props.get("condition"),
             }
-    if subs and unreadable == len(subs):
+    if unreadable == len(subs):
         raise CollectionError("no subscription could be read")
     return list(out.values())

@@ -148,8 +148,9 @@ Virtual Machine Contributor) are not followed yet, and neither is the link from 
 agents its credentials act for: those chains are missed, never invented. When a read the chains rest on is missing
 or partial (Azure not scanned, a subscription refused or not visible to the scanner, Exchange permissions or Agent
 ID identities not read), the scan says which one in its collection warnings, because "no chain found" then does not
-mean "no chain". Azure lists only the subscriptions your account can access: one it cannot see is noticed only if a
-managed identity of the tenant lives there, so give the scanner Reader on all of them. The rules are in
+mean "no chain". Azure lists only the subscriptions your account can access. When it lists none, the Azure rules are
+reported as skipped, never as passed; when it lists some, a missing one is noticed only if a managed identity of the
+tenant lives there, so give the scanner Reader on all of them. The rules are in
 `src/nhi_scanner/chains.py`, written as facts plus rules so that a new kind of door or link does not change the
 search.
 
