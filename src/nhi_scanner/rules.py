@@ -21,7 +21,7 @@ from .owasp import order as owasp_order
 from .vendors import is_third_party
 from .models import EntityType, FindingCategory, NHIEntity, SecurityFinding, Severity
 from .snapshot import EXCHANGE_ONLINE_APP_ID, RESOURCE_APIS, SHAREPOINT_ONLINE_APP_ID, TenantSnapshot
-from .snapshot import credential_metadata as _credentials
+from .snapshot import creation_date, credential_metadata as _credentials, sign_in_doubt
 
 GRAPH_API = "https://graph.microsoft.com/v1.0"
 MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
@@ -891,7 +891,7 @@ def _dormancy_targets(ctx: RuleContext) -> list[tuple[NHIEntity, list[dict[str, 
     targets = []
     for entity, app in _app_entities(ctx):
         sp_id = entity.raw_metadata.get("service_principal_id")
-        if not sp_id or not entity.is_enabled or app.get("signInAudience") in MULTI_TENANT_AUDIENCES:
+        if not sp_id or not entity.is_enabled or app.get("signInAudience") in (*MULTI_TENANT_AUDIENCES, "PersonalMicrosoftAccount"):
             continue
         creds = _active(_credentials(app), ctx.now)
         if creds:
@@ -908,15 +908,35 @@ def _dormancy_targets(ctx: RuleContext) -> list[tuple[NHIEntity, list[dict[str, 
     return targets
 
 
-def _disable_cmds(entity: NHIEntity, sp_id: str, creds: list[dict[str, Any]]) -> str:
+def audience_not_read(entity: NHIEntity) -> bool:
+    """Whether the app of this identity may accept other tenants, and nothing read says so. A vendor's app, an agent
+    identity and a managed identity have no audience to read here, and only their sign-ins here depend on this tenant."""
+    raw = entity.raw_metadata
+    if raw.get("is_external_app") is True or raw.get("servicePrincipalType") in ("ManagedIdentity", "ServiceIdentity", "AgentIdentity"):
+        return False
+    return not (entity.record and entity.record.profile.sign_in_audience)
+
+
+def _ask_first(entity: NHIEntity, days: Optional[int], unknown: str, short: str) -> Optional[str]:
+    """Why to ask before disabling, or None when the silence is long enough and nothing about it is unknown."""
+    if days is None:
+        return unknown
+    if days < RuleConfig.dormant_days:  # a scan can set a lower threshold than the one that makes silence a reason
+        return short
+    return "Which tenants the app accepts was not read: it may sign in elsewhere." if audience_not_read(entity) else None
+
+
+def _disable_cmds(entity: NHIEntity, sp_id: str, creds: list[dict[str, Any]], ask: Optional[str]) -> str:
     deletes = [
         _app_cred_delete(entity.app_id, c) if entity.entity_type is EntityType.APP_REGISTRATION
         else _sp_cred_delete(entity.entity_id, c)
         for c in creds
     ]
+    disable = f"az ad sp update --id {sp_id} --set accountEnabled=false"
     return "\n".join([
+        *([f"# {ask} Ask before you run step 1."] if ask else []),
         "# 1. Disable the identity. This is reversible: set accountEnabled=true to undo it.",
-        f"az ad sp update --id {sp_id} --set accountEnabled=false",
+        _hold(disable) if ask else disable,
         "# 2. After an observation period with no impact, remove its credentials:",
         *map(_hold, deletes),
     ])
@@ -925,15 +945,15 @@ def _disable_cmds(entity: NHIEntity, sp_id: str, creds: list[dict[str, Any]]) ->
 @rule(
     "NHI-DORM-001", FindingCategory.DORMANT_NHI, requires="signin",
     title="Dormant identity with valid credentials",
-    action="Disable the identity, then remove its credentials once nothing breaks",
+    action="Confirm that nothing needs it; then disable it, and remove its credentials once nothing breaks",
     owasp=("NHI1:2025",),
 )
 def dormant_with_credentials(ctx: RuleContext) -> list[SecurityFinding]:
     out = []
     for entity, creds, sp_id in _dormancy_targets(ctx):
         last = entity.last_sign_in
-        if last is None:
-            continue
+        if last is None or sign_in_doubt(last, entity.created_datetime, ctx.now):
+            continue  # a date that cannot be right proves no silence: run_scan names these identities in a warning
         idle = (ctx.now - last).days
         if idle < ctx.cfg.dormant_days:
             continue
@@ -944,14 +964,15 @@ def dormant_with_credentials(ctx: RuleContext) -> list[SecurityFinding]:
             severity=Severity.HIGH if privileged else Severity.MEDIUM,
             title=f"Dormant for {idle} days with {len(creds)} valid credential(s)",
             description=(
-                f"'{entity.display_name}' last authenticated {idle} days ago but still holds {len(creds)} valid "
+                f"'{entity.display_name}' had its last sign-in activity {idle} days ago but still holds {len(creds)} valid "
                 "credential(s). Nobody would notice if it started signing in again."
             ),
             attack_path_context=(
                 "Dormant identities with live credentials are prime targets: their activity is not baselined, "
                 "so an attacker using a leaked secret blends in. " + _blast_radius(ctx, sp_id)
             ),
-            remediation_cli=_disable_cmds(entity, sp_id, creds),
+            remediation_cli=_disable_cmds(entity, sp_id, creds, _ask_first(
+                entity, idle, "", f"Silent for {idle} days only: it may be a monthly or quarterly job.")),
             evidence={"last_sign_in": _iso(last), "days_inactive": idle, "threshold_days": ctx.cfg.dormant_days,
                       "active_credentials": len(creds), "privileged": privileged},
         ))
@@ -967,9 +988,10 @@ def dormant_with_credentials(ctx: RuleContext) -> list[SecurityFinding]:
 def never_used_with_credentials(ctx: RuleContext) -> list[SecurityFinding]:
     out = []
     for entity, creds, sp_id in _dormancy_targets(ctx):
-        if entity.last_sign_in is not None:
-            continue
-        age = (ctx.now - entity.created_datetime).days if entity.created_datetime else None
+        if entity.last_sign_in is not None or not entity.app_id or entity.app_id in ctx.snap.signin_unreadable:
+            continue  # without an app id nothing could be looked up: run_scan counts it in a warning
+        created = creation_date(entity.created_datetime, ctx.now)
+        age = (ctx.now - created).days if created else None
         if age is not None and age < ctx.cfg.dormant_days:
             continue
         privileged = sp_id in ctx.privileged_sp_ids
@@ -982,13 +1004,18 @@ def never_used_with_credentials(ctx: RuleContext) -> list[SecurityFinding]:
                 f"'{entity.display_name}' has no recorded sign-in"
                 + (f" in the {age} days since it was created" if age is not None else "")
                 + f" but holds {len(creds)} valid credential(s). It is either abandoned or not yet in use."
+                + (" Its creation date was not read or cannot be right, so it may be new." if age is None else "")
             ),
             attack_path_context=(
                 "Unused identities with credentials and permissions are free attack surface: first use by an "
                 "attacker raises no anomaly because there is no history. " + _blast_radius(ctx, sp_id)
             ),
-            remediation_cli=_disable_cmds(entity, sp_id, creds),
-            evidence={"created": _iso(entity.created_datetime), "age_days": age,
+            remediation_cli=_disable_cmds(entity, sp_id, creds, _ask_first(
+                entity, age, "Its creation date was not read or cannot be right: it may be new.",
+                f"Created {age} days ago: it may not have started working yet.")
+                or ("The sign-in report has rows without an application id: it may have signed in."
+                    if ctx.snap.signin_nameless else None)),
+            evidence={"created": _iso(entity.created_datetime), "age_days": age, "threshold_days": ctx.cfg.dormant_days,
                       "active_credentials": len(creds), "privileged": privileged},
         ))
     return out
@@ -1205,7 +1232,7 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
                 "write_permissions": writes,
                 "account_enabled": entity.is_enabled,
                 "last_sign_in": _iso(entity.last_sign_in),
-                "sign_in_read": ctx.snap.signin_activity is not None,
+                "sign_in_read": ctx.snap.signin_activity is not None and entity.app_id not in ctx.snap.signin_unreadable,
                 "other_apps_from_vendor": siblings,
                 "apis_not_read": not_read,
             },

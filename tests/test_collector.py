@@ -18,7 +18,7 @@ from src.nhi_scanner.engine import run_scan
 from src.nhi_scanner.pdf_report import write_pdf_report
 from src.nhi_scanner.report import render
 from src.nhi_scanner.rules import RULES
-from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, partial_reads
+from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, SIGN_INS_UNUSABLE, partial_reads
 
 TENANT = "11111111-1111-4111-8111-111111111111"
 GRAPH_SP = "22222222-0000-4000-8000-000000000001"
@@ -192,6 +192,47 @@ def test_signin_rows_are_used_when_present(monkeypatch):
     snap = collector.collect()
     assert set(snap.signin_activity) == {"app-1"}
     assert not any("Sign-in activity" in w for w in snap.warnings)
+
+
+@pytest.mark.parametrize("activity", [
+    {"lastSignInDateTime": "31/12/2026 10:00"}, {"lastSignInDateTime": 1767175200}, {"lastSignInDateTime": None}, {}, None,
+    "2026-10-01T00:00:00Z", {"lastSignInDateTime": "0001-01-01T00:00:00+14:00"}, {"lastSignInDateTime": "Z" * 10_000},
+])
+def test_a_sign_in_date_that_cannot_be_read_is_not_never_used(monkeypatch, activity):
+    rows = {"value": [{"appId": "app-1", "lastSignInActivity": activity}]}
+    _backend(monkeypatch, routes={"/beta/reports/servicePrincipalSignInActivities": rows}, signin_readable=True)
+    snap = collector.collect()
+    assert snap.signin_activity == {"app-1": None} and snap.signin_unreadable == {"app-1"}
+    payload = run_scan(snap)
+    seen = [e for e in payload.entities if e.app_id == "app-1"]
+    assert seen and all(e.record.activity.status.value == "not_read" for e in seen)
+    assert not [f for f in payload.findings if f.rule_id == "NHI-DORM-002" and f.entity_id in {e.entity_id for e in seen}]
+    assert any(w.startswith(SIGN_INS_UNUSABLE) and w.endswith("app-1") for w in payload.metadata.collection_warnings)
+
+
+def test_two_sign_in_rows_for_one_app_keep_the_later_and_the_doubt():
+    row = lambda app, at: {"appId": app, "lastSignInActivity": {"lastSignInDateTime": at}}  # noqa: E731
+    new, old = "2026-10-02T00:00:00Z", "2026-01-01T00:00:00Z"
+    signin, unreadable, _ = collector._sign_ins([row("a", new), row("a", old), row("b", old), row("b", "?")], [])
+    assert signin["a"].month == 10 and signin["b"] is None and unreadable == {"b"}
+
+
+def test_a_row_without_the_main_date_uses_the_latest_of_the_others():
+    at = lambda v: {"lastSignInDateTime": v}  # noqa: E731
+    row = {"appId": "a", "lastSignInActivity": None, "delegatedClientSignInActivity": at("2026-03-01T00:00:00Z"),
+           "applicationAuthenticationClientSignInActivity": at("2026-09-01T00:00:00Z")}
+    signin, unreadable, _ = collector._sign_ins([row], [])
+    assert signin["a"].month == 9 and not unreadable
+    empty = {**row, "lastSignInActivity": at("0001-01-01T00:00:00Z")}  # .NET's "no date" hides nothing
+    assert collector._sign_ins([empty], [])[0] == signin
+    assert collector._sign_ins([{"appId": "a", "lastSignInActivity": at("0001-01-01T00:00:00Z")}], [])[1] == {"a"}
+    signin, unreadable, _ = collector._sign_ins([{**row, "delegatedResourceSignInActivity": at("?")}], [])
+    assert signin["a"] is None and unreadable == {"a"}  # the one that cannot be read may be the latest
+
+
+@pytest.mark.parametrize("value", ["2021-03-01T00:00:00-8:00", "2021-03-01T00:00:00.1234567-8:00"])
+def test_the_offset_of_the_examples_on_microsoft_learn_is_read(value):
+    assert collector.parse_graph_datetime(value).isoformat().startswith("2021-03-01T08:00:00")
 
 
 def test_credential_gets_a_generous_timeout_and_a_quiet_logger(monkeypatch):

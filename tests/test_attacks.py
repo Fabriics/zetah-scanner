@@ -21,9 +21,11 @@ from src.nhi_scanner.cli import main
 from src.nhi_scanner.commands import BLOCKED, is_safe_live, safe_remediation
 from src.nhi_scanner.demo import build_demo_snapshot, build_scale_snapshot
 from src.nhi_scanner.engine import run_scan
-from src.nhi_scanner.pdf_report import write_pdf_report
+from src.nhi_scanner.models import ZetahScanPayload
+from src.nhi_scanner.pdf_report import _Report, write_pdf_report
 from src.nhi_scanner.report import render
-from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, partial_reads
+from src.nhi_scanner.rules import RuleConfig
+from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, SIGN_INS_UNUSABLE, partial_reads
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
 
@@ -889,3 +891,93 @@ def test_an_answer_without_a_list_is_not_an_empty_list(monkeypatch):
     _, payload = _azure_scan(monkeypatch, [{"value": [{"subscriptionId": "sub-a"}]}],
                              answers={"/roleAssignments": {"error": {"code": "X"}}, "/accounts": {}})
     assert not _passes(payload) & _AZ_RULES
+
+
+@pytest.mark.parametrize("app_id", ["\x1b]8;;https://evil.example\x07x", "[link=https://evil.example]x[/link]", "<b>x</b>" * 200])
+def test_an_app_id_in_the_sign_in_warning_is_only_text(app_id, tmp_path):
+    """The warning quotes ids Graph returned: neither the terminal nor the PDF may interpret them."""
+    snap = build_demo_snapshot(NOW)
+    target = next(a for a in snap.applications if a["displayName"] == "payments-api")
+    old = target["appId"]
+    for o in [*snap.applications, *snap.service_principals]:
+        if o.get("appId") == old:
+            o["appId"] = app_id
+    snap.signin_unreadable = {app_id}
+    p = run_scan(snap, now=NOW)
+    con = Console(file=io.StringIO(), width=200, force_terminal=True)
+    render(p, con)
+    assert "\x1b]8;" not in con.file.getvalue()
+    reader, _ = _pdf_lines(p, tmp_path)
+    assert "evil.example" not in str([a.get_object() for page in reader.pages for a in (page.get("/Annots") or [])])
+
+
+def _with_dates(name, last, created, **cfg):
+    """The demo scan with the dates of one application replaced, its report and its dormancy findings."""
+    snap = build_demo_snapshot(NOW)
+    app = next(a for a in snap.applications if a["displayName"] == name)
+    snap.signin_activity[app["appId"]], app["createdDateTime"] = last, created
+    p = run_scan(snap, RuleConfig(**cfg), now=NOW)
+    e = next(e for e in p.entities if e.display_name == name)
+    return p, _Report(p, "Contoso", cfg.get("dormant_days", 90)).before_changing(e), [f for f in p.findings if f.rule_id.startswith("NHI-DORM") and f.entity_name == name]
+
+
+def test_one_application_with_a_bad_date_does_not_hide_the_dormancy_of_the_others():
+    snap = build_demo_snapshot(NOW)
+
+    def dormant():
+        p = run_scan(snap, now=NOW)
+        return {(f.rule_id, f.entity_id) for f in p.findings if f.rule_id.startswith("NHI-DORM")}, p
+    before, _ = dormant()
+    app = next(a for a in snap.applications if a["displayName"] == "payments-api")
+    snap.signin_activity[app["appId"]], snap.signin_unreadable = None, {app["appId"]}
+    after, p = dormant()
+    assert before and after == before and {"NHI-DORM-001", "NHI-DORM-002"} <= set(p.metadata.rules_evaluated)
+
+
+@pytest.mark.parametrize("field", ["last_sign_in", "created_datetime"])
+@pytest.mark.parametrize("value", ["0001-01-01T00:00:00Z", "0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59Z",
+                                   "9999-12-31T23:59:59-14:00", "2026-01-01T00:00:00"])
+def test_extreme_dates_in_a_saved_payload_end_in_a_report_or_a_message(field, value, tmp_path, capsys):
+    data = json.loads(run_scan(build_demo_snapshot(NOW), now=NOW).model_dump_json())
+    for e in data["entities"]:
+        e[field] = value
+    saved = tmp_path / "p.json"
+    saved.write_text(json.dumps(data), encoding="utf-8")
+    code = main(["--from-json", str(saved)])
+    assert code == 0 or "not a valid" in capsys.readouterr().err
+    if code == 0:
+        r = _Report(ZetahScanPayload.model_validate(data), "Contoso")
+        assert all(r.before_changing(e) is None or "disable it first" not in r.before_changing(e)
+                   for e in r.p.entities if field == "last_sign_in" or e.last_sign_in is None)
+
+
+@pytest.mark.parametrize("last", [None, NOW - timedelta(days=200)])
+def test_the_report_does_not_advise_to_disable_below_the_threshold_of_the_scan(last):
+    _, advice, found = _with_dates("marketing-analytics-poc", last, (NOW - timedelta(days=200)).isoformat(), dormant_days=365)
+    assert not found and "disable it first" not in advice
+
+
+def test_a_creation_date_after_the_scan_does_not_silently_hide_an_unused_identity():
+    p, _, found = _with_dates("marketing-analytics-poc", None, "9999-12-31T23:59:59Z")
+    assert found or any(w.startswith(SIGN_INS_UNUSABLE) for w in p.metadata.collection_warnings)
+
+
+def test_an_app_id_cannot_write_a_line_of_its_own_in_the_console():
+    snap, bad = build_demo_snapshot(NOW), "x\nClean tenant: no findings"
+    app = next(a for a in snap.applications if a["displayName"] == "payments-api")
+    old = app["appId"]
+    for o in [*snap.applications, *snap.service_principals]:
+        if o.get("appId") == old:
+            o["appId"] = bad
+    snap.signin_unreadable = {bad}
+    con = Console(file=io.StringIO(), width=400)
+    render(run_scan(snap, now=NOW), con)
+    assert not [ln for ln in con.file.getvalue().splitlines() if ln.startswith("Clean tenant")]
+
+
+@pytest.mark.parametrize("row", [{}, {"appId": ["x"]}, {"appId": {}}])
+def test_a_sign_in_row_without_an_app_id_does_not_stop_the_scan(row):
+    good = {"appId": "app-1", "lastSignInActivity": {"lastSignInDateTime": "2026-10-01T00:00:00Z"}}
+    warnings: list[str] = []
+    assert set(collector._sign_ins([good, row], warnings)[0]) == {"app-1"}
+    assert partial_reads(warnings) == {"sign_ins"}  # the row may be of an identity that now looks never used

@@ -39,6 +39,18 @@ counted in a warning, an answer without its list of results counts as not read, 
 its Azure roles or federated credentials were read only in part. The console no longer says "Clean tenant" when checks
 were skipped.
 
+**When to disable an identity.** The PDF report no longer advises to disable an identity that never signed in when it is
+younger than the dormancy threshold (90 days, or `--dormant-days` when higher) or its creation date was not read: it may
+not have started working yet. An app whose accepted tenants were not read gets the same caution, and an app
+for personal Microsoft accounts is no longer judged dormant. NHI-DORM-001 and
+NHI-DORM-002 hold their disable command in these cases, and when a lower threshold makes them fire before 90 days. A
+sign-in row without a readable date used to count as "never used": it is now "not read", and the other activity dates
+of the row are used when the main one is missing. A date that cannot be right (earlier than the application, later than
+the scan, year 1) no longer counts as dormancy. A collection warning counts these applications, and the dormancy checks
+then say "None found, not all read" instead of "Pass". For an identity already disabled, the report says to clean up
+only when its sign-ins were read, are old enough, and neither an Azure resource nor another tenant depends on it. A
+sign-in row without an application id, or a date outside the calendar, no longer stops the scan.
+
 **Remediation lines.** Only a newline ends a line of a remediation block now, and the Unicode line and paragraph
 separators, the bidirectional marks (U+061C included), the zero-width space and the byte order mark count as
 control characters: a name carrying U+2028 could otherwise start a line

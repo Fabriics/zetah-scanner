@@ -12,9 +12,9 @@ from rich.panel import Panel
 from rich.table import Table
 from rich.text import Text
 
-from .models import EntityType, Severity, ZetahScanPayload
+from .models import EntityType, NHIEntity, SectionStatus, Severity, ZetahScanPayload
 from .rules import RULES
-from .snapshot import partial_reads
+from .snapshot import partial_reads, sign_in_doubt
 from .vendors import summary_line, vendor_view
 
 # Rows of each console table on a large tenant; the JSON payload always holds every one.
@@ -61,6 +61,12 @@ def _ago(dt: datetime | None) -> str:
         return "[dim]never[/]"
     days = (datetime.now(timezone.utc) - dt).days
     return "today" if days == 0 else f"{days}d ago"
+
+
+def _last_sign_in(e: NHIEntity, scanned: datetime) -> str:
+    if e.last_sign_in is None and e.record and e.record.activity.status is SectionStatus.NOT_READ:
+        return "[dim]not read[/]"
+    return "[dim]unclear date[/]" if sign_in_doubt(e.last_sign_in, e.created_datetime, scanned) else _ago(e.last_sign_in)
 
 
 def render(payload: ZetahScanPayload, console: Console, tenant_name: str | None = None) -> None:
@@ -114,7 +120,7 @@ def render(payload: ZetahScanPayload, console: Console, tenant_name: str | None 
             escape(e.display_name) + ("" if e.is_enabled else " [dim](disabled)[/]"),
             TYPE_LABEL[e.entity_type],
             owners,
-            "[dim]n/a[/]" if not signins_known or no_local_sp else _ago(e.last_sign_in),
+            "[dim]n/a[/]" if not signins_known or no_local_sp else _last_sign_in(e, md.scan_timestamp),
             Text(str(len(sevs)), style=SEVERITY_STYLE[worst]) if worst else Text("0", style="green"),
         )
     console.print(ent)

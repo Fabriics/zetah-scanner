@@ -49,6 +49,8 @@ from .snapshot import (
     SRC_SPONSORS,
     TenantSnapshot,
     credential_metadata,
+    parse_graph_datetime,
+    sign_in_doubt,
 )
 
 READ = SectionStatus.READ
@@ -173,11 +175,18 @@ def _app_federation(snap: TenantSnapshot, app: dict[str, Any]) -> FederatedCrede
                                        items=_federated(snap.app_federated_credentials.get(app["id"], []), "application"))
 
 
-def _activity(snap: TenantSnapshot, app_id: Optional[str], note: Optional[str] = None) -> ActivitySection:
+def _activity(snap: TenantSnapshot, app_id: Optional[str], created: Optional[datetime],
+              note: Optional[str] = None) -> ActivitySection:
     if snap.signin_activity is None:
         return ActivitySection(status=NOT_READ, note="The sign-in activity report could not be read in this scan.")
-    return ActivitySection(**_read(snap, SRC_SIGNIN_ACTIVITY), last_sign_in=snap.signin_activity.get(app_id),
-                           note=note)
+    if not app_id:
+        return ActivitySection(status=NOT_READ, note="It has no application id, the only key of the sign-in report.")
+    if app_id in snap.signin_unreadable:
+        return ActivitySection(status=NOT_READ, note="Entra lists it without a sign-in date this scan can read.")
+    last = snap.signin_activity.get(app_id)
+    if sign_in_doubt(last, created, snap.collected_at):
+        note = _join(note, "This date cannot be right: it proves neither use nor silence.")
+    return ActivitySection(**_read(snap, SRC_SIGNIN_ACTIVITY), last_sign_in=last, note=note)
 
 
 def application_record(snap: TenantSnapshot, app: dict[str, Any], has_local_sp: bool) -> IdentityRecord:
@@ -203,7 +212,7 @@ def application_record(snap: TenantSnapshot, app: dict[str, Any], has_local_sp: 
         directory_roles=DirectoryRolesSection(status=not_here[0], note=not_here[1]),
         azure_roles=AzureRolesSection(status=not_here[0], note=not_here[1]),
         activity=_activity(
-            snap, app.get("appId"),
+            snap, app.get("appId"), parse_graph_datetime(app.get("createdDateTime")),
             None if has_local_sp else "No service principal in this tenant: it signs in to other tenants only.",
         ),
     )
@@ -344,5 +353,5 @@ def service_principal_record(
         delegated_permissions=consents,
         directory_roles=roles,
         azure_roles=azure,
-        activity=_activity(snap, sp.get("appId")),
+        activity=_activity(snap, sp.get("appId"), parse_graph_datetime((app or {}).get("createdDateTime"))),
     )
