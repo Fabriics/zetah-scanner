@@ -944,7 +944,7 @@ def test_extreme_dates_in_a_saved_payload_end_in_a_report_or_a_message(field, va
     saved = tmp_path / "p.json"
     saved.write_text(json.dumps(data), encoding="utf-8")
     code = main(["--from-json", str(saved)])
-    assert code == 0 or "not a valid" in capsys.readouterr().err
+    assert code == 0 or "not a valid" in " ".join(capsys.readouterr().err.split())  # a narrow terminal wraps it
     if code == 0:
         r = _Report(ZetahScanPayload.model_validate(data), "Contoso")
         assert all(r.before_changing(e) is None or "disable it first" not in r.before_changing(e)
