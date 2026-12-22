@@ -90,8 +90,10 @@ affected rules are skipped, never guessed.
 | Flag | Purpose |
 |---|---|
 | `--demo` | scan the synthetic tenant `demo-tenant-0000` |
+| `--demo-size N` | with `--demo`, a synthetic tenant of about N identities |
 | `--pdf PATH` | write the PDF report |
 | `--json PATH` | write the validated JSON payload |
+| `--from-json PATH` | load a saved JSON payload instead of scanning, for example to write its PDF again |
 | `--skip-azure-rbac` | Entra only |
 | `--dormant-days N` | dormancy threshold (default 90) |
 | `--fail-on SEVERITY` | exit code 2 if a finding at or above SEVERITY exists (CI gating) |
@@ -200,7 +202,7 @@ what the section does not cover yet. The record is new in contract version 2
   not evaluated, and only consents to AI agents are judged by the checks.
 - Federated credentials are judged for GitHub Actions only, and GitHub's own branch and environment
   protection is not read. Flexible federated credentials are read through Graph v1.0, which does not return their
-  matching expression. App registrations are read one by one, so large tenants take longer.
+  matching expression.
 - Azure AI account keys are judged by whether they are accepted, not by their age or use: key values, creation
   dates and diagnostic logs are not read. Who can list them is computed from the built-in roles that allow it;
   custom roles are not evaluated.

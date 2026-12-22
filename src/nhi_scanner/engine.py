@@ -9,7 +9,7 @@ from typing import Optional
 from pydantic import BaseModel
 
 from .inventory import build_inventory
-from .models import CONTRACT_VERSION, FindingCategory, ScanMetadata, SecurityFinding, Severity, SummaryCounts, ZetahScanPayload
+from .models import CONTRACT_VERSION, EntityType, FindingCategory, ScanMetadata, SecurityFinding, Severity, SummaryCounts, ZetahScanPayload
 from .commands import CONTROL
 from .rules import RuleConfig, build_context, run_rules
 from .chains import not_read  # after rules, which registers the chain rules
@@ -61,7 +61,8 @@ def run_scan(
     # the dormancy rules skip these identities, so "no finding" is not "not dormant"
     unusable = sorted({e.app_id or e.entity_id for e in inv.entities if (
         e.app_id in snap.signin_unreadable or sign_in_doubt(e.last_sign_in, e.created_datetime, now) if e.app_id else
-        snap.signin_activity is not None and e.record and e.record.credentials.items)})
+        # the keys of an AI account have no app id either, but no dormancy rule judges them
+        snap.signin_activity is not None and e.entity_type is not EntityType.API_KEY and e.record and e.record.credentials.items)})
     if unusable:
         warnings.append(f"{SIGN_INS_UNUSABLE} {len(unusable)} application(s), so dormancy is not judged for them: "
                         f"{', '.join(CONTROL.sub('?', a) for a in unusable[:5])}{', ...' if len(unusable) > 5 else ''}")
