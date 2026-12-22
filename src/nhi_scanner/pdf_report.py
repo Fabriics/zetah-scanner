@@ -234,7 +234,7 @@ def _hex(c: colors.Color) -> str:
 def _date(d: Optional[datetime], with_time: bool = False) -> str:
     if d is None:
         return "-"
-    return d.strftime("%d %b %Y %H:%M UTC" if with_time else "%d %b %Y")
+    return f"{d.strftime('%d %b')} {d.year:04d}" + (d.strftime(" %H:%M UTC") if with_time else "")
 
 
 def _command_spans(lines: list[str]) -> list[tuple[int, int]]:

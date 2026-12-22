@@ -7,10 +7,12 @@ send something it should not, hang, or stop without a message.
 
 import io
 import json
+import re
 import sys
 import time
 import types
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from pypdf import PdfReader
@@ -22,10 +24,10 @@ from src.nhi_scanner.commands import BLOCKED, is_safe_live, safe_remediation
 from src.nhi_scanner.demo import build_demo_snapshot, build_scale_snapshot
 from src.nhi_scanner.engine import run_scan
 from src.nhi_scanner.models import ZetahScanPayload
-from src.nhi_scanner.pdf_report import _Report, write_pdf_report
+from src.nhi_scanner.pdf_report import _date, _Report, write_pdf_report
 from src.nhi_scanner.report import render
 from src.nhi_scanner.rules import RuleConfig
-from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, SIGN_INS_UNUSABLE, partial_reads
+from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, SIGN_INS_UNUSABLE, iso_utc, partial_reads
 
 NOW = datetime(2026, 11, 26, 12, 0, tzinfo=timezone.utc)
 
@@ -746,6 +748,15 @@ def test_pdf_the_first_and_last_day_of_the_calendar_are_drawn(value, tmp_path):
     for e in p.entities:
         e.last_sign_in = datetime.fromisoformat(value.replace("Z", "+00:00"))
     assert _pdf_lines(p, tmp_path)
+
+
+def test_the_year_of_a_date_has_four_digits_on_every_system():
+    """On Linux strftime("%Y") writes year 1 as "1": the payload did not read back and the scan stopped."""
+    first = datetime(1, 1, 1, tzinfo=timezone.utc)
+    assert iso_utc(first) == "0001-01-01T00:00:00Z" and _date(first) == "01 Jan 0001"
+    assert _date(first, with_time=True) == "01 Jan 0001 00:00 UTC"
+    for path in Path("src/nhi_scanner").glob("*.py"):
+        assert not re.search(r"strftime\([^)]*%[YGcxD]", path.read_text(encoding="utf-8")), path
 
 
 def test_pdf_markup_and_odd_values_in_a_chain_are_only_text(tmp_path):

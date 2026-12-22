@@ -72,6 +72,12 @@ SRC_SIGNIN_ACTIVITY = "GET /beta/reports/servicePrincipalSignInActivities"
 SRC_AZURE_RBAC = "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
 
 
+def iso_utc(d: datetime) -> str:
+    """ISO 8601 with a trailing "Z". The year is padded here: on Linux strftime writes year 1 as "1", which no reader
+    takes for a date."""
+    return f"{d.year:04d}{d.strftime('-%m-%dT%H:%M:%SZ')}"
+
+
 def parse_graph_datetime(value: Optional[str]) -> Optional[datetime]:
     """Graph/ARM timestamps -> aware UTC datetime (handles 'Z' and 7-digit fractions)."""
     if not value or not isinstance(value, str) or len(value) > 40:

@@ -12,7 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from .snapshot import TenantSnapshot
+from .snapshot import TenantSnapshot, iso_utc
 
 DEMO_TENANT_ID = "demo-tenant-0000"
 _NS = uuid.UUID("5a7e7a1e-0000-4000-8000-00000000d3e0")
@@ -24,7 +24,7 @@ def _id(*parts: str) -> str:
 
 
 def _ts(d: datetime) -> str:
-    return d.strftime("%Y-%m-%dT%H:%M:%SZ")
+    return iso_utc(d)
 
 
 # Owners whose accounts are disabled: the people who left, still named as accountable.

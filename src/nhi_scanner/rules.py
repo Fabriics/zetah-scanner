@@ -21,7 +21,7 @@ from .owasp import order as owasp_order
 from .vendors import is_third_party
 from .models import EntityType, FindingCategory, NHIEntity, SecurityFinding, Severity
 from .snapshot import EXCHANGE_ONLINE_APP_ID, RESOURCE_APIS, SHAREPOINT_ONLINE_APP_ID, TenantSnapshot
-from .snapshot import creation_date, credential_metadata as _credentials, sign_in_doubt
+from .snapshot import creation_date, credential_metadata as _credentials, iso_utc, sign_in_doubt
 
 GRAPH_API = "https://graph.microsoft.com/v1.0"
 MS_GRAPH_APP_ID = "00000003-0000-0000-c000-000000000000"
@@ -349,7 +349,7 @@ def _active(creds: list[dict[str, Any]], now: datetime) -> list[dict[str, Any]]:
 
 
 def _iso(d: Optional[datetime]) -> Optional[str]:
-    return d.strftime("%Y-%m-%dT%H:%M:%SZ") if d else None
+    return iso_utc(d) if d else None
 
 
 def _app_entities(ctx: RuleContext) -> list[tuple[NHIEntity, dict[str, Any]]]:
