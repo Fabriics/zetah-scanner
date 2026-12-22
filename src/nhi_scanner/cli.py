@@ -148,7 +148,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         from .pdf_report import write_pdf_report
         try:
             with console.status("[bold magenta]Rendering PDF report…[/]"):
-                write_pdf_report(payload, args.pdf, org_name)
+                write_pdf_report(payload, args.pdf, org_name, args.dormant_days)
         except Exception as exc:  # noqa: BLE001 — a report that cannot be laid out ends with a message
             err.print(f"[red]✗ PDF report not written: {escape(str(exc)[:300])}[/]")
             return 1

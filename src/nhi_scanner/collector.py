@@ -20,15 +20,17 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterator, Optional, TypeVar
+from typing import Any, Callable, Iterable, Iterator, Optional, TypeVar
 
 import requests
 from requests.compat import urlsplit  # the read-only test bans urllib imports: only requests talks to the network
 
 from .snapshot import (
     AGENT_ID_UNREADABLE,
+    FIRST_DATE,
     OTHER_TENANTS,
     RESOURCE_APIS,
+    SIGN_INS_NAMELESS,
     SRC_AGENT_IDENTITIES,
     SRC_APPLICATIONS,
     SRC_AZURE_RBAC,
@@ -381,6 +383,43 @@ def _hidden_subscriptions(sps: list[dict[str, Any]], subs: list[dict[str, Any]])
     return hidden
 
 
+# Where else the sign-in report keeps a date, for a row whose "lastSignInActivity" has none
+_OTHER_SIGN_INS = ("applicationAuthenticationClientSignInActivity", "applicationAuthenticationResourceSignInActivity",
+                   "delegatedClientSignInActivity", "delegatedResourceSignInActivity")
+
+
+def _sign_ins(rows: Iterable[dict[str, Any]], warnings: list[str]) -> tuple[dict[str, Optional[datetime]], set[str], int]:
+    """appId -> last sign-in, the appIds listed without a date that can be read, and the rows without an appId.
+    Microsoft does not document what a row without a date means, so it is not taken for "never used"."""
+    def date_in(row: dict[str, Any], key: str) -> list[Optional[datetime]]:
+        """The date of one activity: none when it is missing or the empty date, None when it cannot be read."""
+        activity = row.get(key)
+        if activity is not None and not isinstance(activity, dict):
+            return [None]
+        raw = (activity or {}).get("lastSignInDateTime")
+        at = parse_graph_datetime(raw)
+        return [] if raw in (None, "") or at and at < FIRST_DATE else [at]
+
+    signin: dict[str, Optional[datetime]] = {}
+    unreadable: set[str] = set()
+    nameless = 0
+    for row in rows:
+        app_id = row.get("appId")
+        if not isinstance(app_id, str) or not app_id:
+            nameless += 1
+            continue
+        dates = date_in(row, "lastSignInActivity") or [d for k in _OTHER_SIGN_INS for d in date_in(row, k)]
+        read = [d for d in (*dates, signin.get(app_id)) if d]
+        if not dates or None in dates:
+            unreadable.add(app_id)
+        signin[app_id] = max(read, default=None)
+    for app_id in unreadable:  # with two rows for one app, the unreadable one may be the later
+        signin[app_id] = None
+    if nameless:
+        warnings.append(f"{SIGN_INS_NAMELESS}: {nameless} left out, so an identity that looks never used may have signed in.")
+    return signin, unreadable, nameless
+
+
 def collect(
     tenant_id: Optional[str] = None,
     include_azure_rbac: bool = True,
@@ -534,11 +573,10 @@ def collect(
 
     progress("Service principal sign-in activity")
     signin: Optional[dict[str, Optional[datetime]]]
+    signin_unreadable: set[str] = set()
+    signin_nameless = 0
     try:
-        signin = {
-            row["appId"]: parse_graph_datetime((row.get("lastSignInActivity") or {}).get("lastSignInDateTime"))
-            for row in graph.paged_large("/beta/reports/servicePrincipalSignInActivities")
-        }
+        signin, signin_unreadable, signin_nameless = _sign_ins(graph.paged_large("/beta/reports/servicePrincipalSignInActivities"), warnings)
         read_at[SRC_SIGNIN_ACTIVITY] = _now()
     except CollectionError as exc:
         signin = None
@@ -620,6 +658,8 @@ def collect(
         directory_role_assignments=role_assignments,
         directory_role_definitions=role_defs,
         signin_activity=signin,
+        signin_unreadable=signin_unreadable,
+        signin_nameless=signin_nameless,
         azure_role_assignments=azure,
         partial_reads=partial_reads,
         warnings=warnings,

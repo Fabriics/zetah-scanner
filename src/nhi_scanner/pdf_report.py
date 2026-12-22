@@ -56,8 +56,8 @@ from .models import (
 )
 from .readiness import agent_readiness
 from .commands import _command_part, is_safe_live, safe_remediation
-from .rules import RULES, Rule, RuleConfig
-from .snapshot import OTHER_TENANTS, partial_reads
+from .rules import RULES, Rule, RuleConfig, audience_not_read
+from .snapshot import OTHER_TENANTS, SIGN_INS_NAMELESS, creation_date, partial_reads, sign_in_doubt
 from .vendors import VENDOR_RULE, Vendor, summary_line, vendor_view
 
 # --------------------------------------------------------------------------- #
@@ -140,7 +140,7 @@ CATEGORY_RECOMMENDATION = {
         "expired or unexplained credentials."
     ),
     FindingCategory.DORMANT_NHI: (
-        "Decommission unused identities. Disable dormant and never-used identities, revoke their credentials, "
+        "Decommission unused identities. Confirm with whoever answers for them that nothing needs them, then disable them, revoke their credentials, "
         "and review non-human sign-in activity at least quarterly."
     ),
     FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS: (
@@ -234,7 +234,7 @@ def _hex(c: colors.Color) -> str:
 def _date(d: Optional[datetime], with_time: bool = False) -> str:
     if d is None:
         return "-"
-    return d.strftime("%d %b %Y %H:%M UTC" if with_time else "%d %b %Y")
+    return f"{d.strftime('%d %b')} {d.year:04d}" + (d.strftime(" %H:%M UTC") if with_time else "")
 
 
 def _command_spans(lines: list[str]) -> list[tuple[int, int]]:
@@ -674,7 +674,7 @@ class _Doc(BaseDocTemplate):
 
 
 class _Report:
-    def __init__(self, payload: ZetahScanPayload, org_name: str):
+    def __init__(self, payload: ZetahScanPayload, org_name: str, dormant_days: int = RuleConfig.dormant_days):
         self.p = payload
         self.md = payload.metadata
         self.org = org_name
@@ -691,9 +691,14 @@ class _Report:
         self.consents_known = "NHI-AGENT-006" in self.md.rules_evaluated
         self.roles_known = "NHI-PERM-003" in self.md.rules_evaluated
         self.partial = partial_reads(self.md.collection_warnings)
-        # the threshold of the scan when a dormancy finding carries it, never below the default
+        # the threshold of the scan, given or carried by a dormancy finding, never below the default
         used = [f.evidence.get("threshold_days") for f in payload.findings if f.rule_id.startswith("NHI-DORM")]
-        self.dormant_days = max([RuleConfig().dormant_days, *(d for d in used if type(d) is int)])
+        self.dormant_days = max([RuleConfig.dormant_days, dormant_days, *(d for d in used if type(d) is int)])
+
+        self.nameless = any(w.startswith(SIGN_INS_NAMELESS) for w in self.md.collection_warnings)
+        # a scan saved before the scanner warned about these dates says nothing of them
+        if any(self.undated(e) or self.doubt(e) for e in payload.entities):
+            self.partial.add("sign_ins")
 
     # ---- small builders -------------------------------------------------- #
 
@@ -1033,7 +1038,7 @@ class _Report:
              "Identities with tenant / Azure takeover rights" + ("" if takeover_read else ", not all read")),
             (str(sc.by_entity_type.ai_agent), "AI agents identified"),
             (str(rules["NHI-DORM-001"] + rules["NHI-DORM-002"]) if self.signins_known else "Not read",
-             "Dormant or unused with valid credentials"),
+             "Dormant or unused with valid credentials" + (", not all read" if "sign_ins" in self.partial else "")),
             (str(rules["NHI-SEC-002"]), "Apps with long-lived secrets"),
             (str(rules["NHI-SEC-004"]), "Service principals with hidden credentials"),
             (str(rules["NHI-AGENT-003"]) if self.permissions_known else "Not read", "AI agents with an exfiltration path"),
@@ -1279,9 +1284,10 @@ class _Report:
     def read_in_full(self, rule: Rule) -> bool:
         """Whether a rule that ran saw everything it judges: if not, no finding does not mean a pass."""
         if rule.category is FindingCategory.ATTACK_CHAIN:
-            return not self.partial - {"ai_accounts", "sponsors"}
+            return not self.partial - {"ai_accounts", "sponsors", "sign_ins"}
         needs = {"azure": {"azure_role_assignments"}, "ai_accounts": {"ai_accounts"},
-                 "federation": {"app_federated_credentials", "mi_federated_credentials"}}.get(rule.requires or "", set())
+                 "federation": {"app_federated_credentials", "mi_federated_credentials"},
+                 "signin": {"sign_ins"}}.get(rule.requires or "", set())
         if rule.rule_id == VENDOR_RULE:
             needs = {"resource_permissions"}
         elif rule.category in (FindingCategory.AI_AGENT_GOVERNANCE, FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS,
@@ -1309,6 +1315,8 @@ class _Report:
                      "sponsors not read" if e.raw_metadata.get("sponsors_unknown") is True else "no owner by design")
         seen = {"seen": f"last sign-in {_date(e.last_sign_in)}", "never": "no sign-in recorded",
                 "elsewhere": "no service principal in this tenant", "not_read": "sign-ins not read"}[self.activity(e)]
+        if self.doubt(e):
+            seen += ", a date that cannot be right"
         if e.entity_type is EntityType.API_KEY:
             seen = "key use not read"
         return f"<b>{_t(e.display_name)}</b>, {TYPE_NOUN[e.entity_type]}, {owner}, {seen}" + (
@@ -1321,10 +1329,26 @@ class _Report:
         # the sign-in report is keyed by application: without an app id there is nothing to look up
         if not self.signins_known or e.entity_type is EntityType.API_KEY or not e.app_id:
             return "not_read"
+        if self.undated(e):
+            return "not_read"
         return "seen" if e.last_sign_in else "never"
 
+    def undated(self, e: NHIEntity) -> bool:
+        """The report was read and lists this identity, without a date that can be read."""
+        return bool(self.signins_known and e.app_id and e.last_sign_in is None and e.record
+                    and e.record.activity.status is SectionStatus.NOT_READ)
+
+    def doubt(self, e: NHIEntity) -> Optional[str]:
+        """Why its last sign-in cannot be right. One of the last week still says that something uses it, whatever the
+        creation date says."""
+        if self.activity(e) != "seen":
+            return None
+        why, now = sign_in_doubt(e.last_sign_in, e.created_datetime, self.md.scan_timestamp), self.md.scan_timestamp
+        return None if why == "before_creation" and (now - e.last_sign_in).days < 7 else why
+
     def last_seen(self, e: NHIEntity) -> str:
-        return {"seen": _date(e.last_sign_in), "never": "Never", "elsewhere": "n/a", "not_read": "Not read"}[self.activity(e)]
+        seen = _date(e.last_sign_in) + (" (unreliable)" if self.doubt(e) else "")
+        return {"seen": seen, "never": "Never", "elsewhere": "n/a", "not_read": "Not read"}[self.activity(e)]
 
     def who_decides(self, e: NHIEntity) -> str:
         active, off, things = _accountable(e)
@@ -1355,28 +1379,72 @@ class _Report:
             return None  # a Microsoft service stays on: what has to go is in the recommendation of the rule
         if e.entity_type is EntityType.API_KEY:
             return "Key use was not read: find what calls this account before you change it." if e.is_enabled else None
-        if not e.is_enabled:
-            return "It is already disabled: make sure nobody plans to enable it again, then clean up."
-        activity = self.activity(e)
+        activity, doubt, on, now = self.activity(e), self.doubt(e), _date(e.last_sign_in), self.md.scan_timestamp
+        managed = e.raw_metadata.get("servicePrincipalType") == "ManagedIdentity"
+        elsewhere = (e.record.profile.sign_in_audience or "") not in ("", "AzureADMyOrg")
+        days = max((now - e.last_sign_in).days, 0) if e.last_sign_in and not doubt else None
+        created = creation_date(e.created_datetime, now)
+        age = max((now - created).days, 0) if created else None
+        if not e.is_enabled:  # deleting cannot be undone for long: never on what is not known
+            off = "It is already disabled"
+            if managed:
+                return f"{off}: check with whoever runs the Azure resource before you clean up."
+            if activity == "elsewhere" or elsewhere:
+                return (f"{off} in this tenant, but the app accepts other tenants and its sign-ins there cannot be seen "
+                        "from here: ask whoever runs it before you delete the app.")
+            if audience_not_read(e):
+                return (f"{off} in this tenant, but which tenants the app accepts was not read: ask whoever runs it before "
+                        "you delete the app.")
+            if activity == "not_read" or doubt:
+                what = "the date of its last sign-in cannot be right" if doubt else (
+                    "the date of its last sign-in was not read" if self.undated(e) else "sign-ins were not read")
+                return f"{off}, but {what}: it may have been in use until recently. Ask before you clean up."
+            if days is not None and days < self.dormant_days:
+                return (f"{off}, but its last sign-in was on {on}, {_plural(days, 'day')} before the scan: make sure "
+                        "nothing stopped working before you clean up.")
+            if days is None and (age is None or age < self.dormant_days):
+                why = "its creation date was not read or cannot be right" if age is None else f"it was created {_plural(age, 'day')} before the scan"
+                return f"{off} and never signed in, but {why}: it may be waiting to start. Ask before you clean up."
+            if days is None and self.nameless:
+                return (f"{off} and no sign-in is recorded, but the sign-in report has rows that name no application: it may "
+                        "have been in use. Ask before you clean up.")
+            return f"{off}: make sure nobody plans to enable it again, then clean up."
         if activity == "elsewhere":
             return "It has no service principal in this tenant: sign-ins in other tenants cannot be seen from here."
+        if self.undated(e):
+            return ("Entra lists this application without a sign-in date that can be read: whether and when it was used is "
+                    "not known. Ask before you change it.")
         if activity == "not_read":
             return "Sign-ins were not read, so nothing here says whether a workload uses it: ask before you change it."
-        days = (self.md.scan_timestamp - e.last_sign_in).days if e.last_sign_in else None
+        if doubt:
+            why = {"impossible": "is not a possible date", "after_scan": "is later than the scan",
+                   "before_creation": f"is earlier than its creation ({_date(created)})"}[doubt]
+            return f"Its last sign-in ({on}) {why}: do not rely on that date, ask before you change it."
         if days is None or days >= self.dormant_days:  # the silence means nothing for what the dormancy rules skip
             quiet = "No sign-in is recorded in this tenant" if days is None else f"No sign-in in the {days} days before the scan"
-            if e.raw_metadata.get("servicePrincipalType") == "ManagedIdentity":
+            if managed:
                 return f"{quiet}: check with whoever runs the Azure resource before you change it."
-            if (e.record.profile.sign_in_audience or "") not in ("", "AzureADMyOrg"):
+            if elsewhere:
                 return (f"{quiet}, but the app accepts other tenants and its sign-ins there cannot be seen from here: ask "
                         "whoever runs it before you change it.")
-        if days is None:
-            return "No sign-in is recorded in this tenant: check with whoever created it, then disable it first."
-        on = _date(e.last_sign_in)
-        if days < 0:
-            return f"Its last sign-in ({on}) is later than the scan: do not rely on that date, ask before you change it."
+            if audience_not_read(e):
+                return (f"{quiet}, but which tenants the app accepts was not read: it may sign in elsewhere. Ask whoever "
+                        "runs it before you change it.")
+        if days is None:  # never used means little for an identity that is, or may be, new
+            if age is None:
+                return (f"{quiet}, and its creation date was not read or cannot be right: it may be new. Ask whoever "
+                        "created it before you change it.")
+            if age < self.dormant_days:
+                return (f"{quiet}, but it was created on {_date(created)}, {_plural(age, 'day')} before the scan: it may "
+                        "not have started working yet. Ask whoever created it before you change it.")
+            if self.nameless:
+                return (f"{quiet}, but the sign-in report has rows that name no application: it may have signed in. Ask "
+                        "before you change it.")
+            return (f"{quiet} in the {age} days since it was created: check with whoever created it, then disable it "
+                    "first.")
         if days < 7:
-            return f"Last sign-in {on}, in the week before the scan: something uses it. Find that workload first."
+            when = "in the week before the scan" if e.last_sign_in <= now else "at the time of the scan"
+            return f"Last sign-in {on}, {when}: something uses it. Find that workload first."
         if days < self.dormant_days:
             return (f"Last sign-in {on}, {_plural(days, 'day')} before the scan: it may be a monthly or quarterly job. Ask "
                     "before you change it.")
@@ -1516,7 +1584,7 @@ class _Report:
             [self.para("Microsoft Graph: sign-in activity", "cellb"),
              self.para("Last sign-in per service principal (servicePrincipalSignInActivities; requires "
                        "AuditLog.Read.All and Entra ID P1)", "cell"),
-             self.para(ok if self.signins_known else ko, "cell")],
+             self.para(ko if not self.signins_known else "Partly read" if "sign_ins" in self.partial else ok, "cell")],
             [self.para("Azure Resource Manager", "cellb"),
              self.para("Role assignments to service principals and managed identities, in the subscriptions the scanner's "
                        "account can see",
@@ -1644,6 +1712,7 @@ class _Report:
         doc.build(story, canvasmaker=functools.partial(_NumberedCanvas, decorate=self.decorate))
 
 
-def write_pdf_report(payload: ZetahScanPayload, path: Path, org_name: Optional[str] = None) -> Path:
-    _Report(payload, org_name or payload.metadata.tenant_id).build(path)
+def write_pdf_report(payload: ZetahScanPayload, path: Path, org_name: Optional[str] = None,
+                     dormant_days: int = RuleConfig.dormant_days) -> Path:
+    _Report(payload, org_name or payload.metadata.tenant_id, dormant_days).build(path)
     return path

@@ -26,6 +26,7 @@ from pydantic import (
 )
 
 from . import __version__, owasp
+from .snapshot import iso_utc
 
 
 def _to_utc(value: datetime) -> datetime:
@@ -39,7 +40,7 @@ def _to_utc(value: datetime) -> datetime:
 UTCDateTime = Annotated[
     AwareDatetime,
     AfterValidator(_to_utc),
-    PlainSerializer(lambda d: d.strftime("%Y-%m-%dT%H:%M:%SZ"), return_type=str, when_used="json"),
+    PlainSerializer(iso_utc, return_type=str, when_used="json"),
 ]
 NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 RuleId = Annotated[str, StringConstraints(pattern=r"^NHI-[A-Z]+-\d{3}$")]

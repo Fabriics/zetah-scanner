@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from pydantic import ValidationError
@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from src.nhi_scanner import __version__
 from src.nhi_scanner.demo import DEMO_TENANT_ID, build_demo_snapshot
 from src.nhi_scanner.engine import hygiene_score, run_scan
+from src.nhi_scanner.rules import RuleConfig
 from src.nhi_scanner.models import (
     EntityType,
     NHIEntity,
@@ -93,6 +94,77 @@ def test_dormancy_rules_skipped_without_signin_data():
     p = run_scan(snap, now=NOW)
     assert not any(r.startswith("NHI-DORM") for r in p.metadata.rules_evaluated)
     assert not any(f.rule_id.startswith("NHI-DORM") for f in p.findings)
+
+
+def test_an_identity_that_may_be_new_has_its_disable_command_held():
+    snap = build_demo_snapshot(NOW)
+    app = next(a for a in snap.applications if a["displayName"] == "marketing-analytics-poc")
+
+    def commands():
+        f = next(f for f in run_scan(snap, now=NOW).findings if f.rule_id == "NHI-DORM-002" and f.entity_name == app["displayName"])
+        return f, [ln for ln in f.remediation_cli.splitlines() if "accountEnabled=false" in ln]
+    assert commands()[1][0].startswith("az ad sp update")
+    app["createdDateTime"] = None
+    f, lines = commands()
+    assert lines[0].startswith("#") and "may be new" in f.description and "may be new" in f.remediation_cli
+    assert not [ln for ln in f.remediation_cli.splitlines() if ln and not ln.startswith("#")]
+
+
+@pytest.mark.parametrize("age,threshold,fires,live", [
+    (89, 90, False, False), (90, 90, True, True), (45, 30, True, False), (29, 30, False, False), (-30, 90, True, False)])
+@pytest.mark.parametrize("used", [False, True])
+def test_dormancy_starts_at_the_threshold_and_asks_first_below_90_days(age, threshold, fires, live, used):
+    snap = build_demo_snapshot(NOW)
+    app = next(a for a in snap.applications if a["displayName"] == "marketing-analytics-poc")
+    if used and age < 0:
+        return  # a sign-in after the scan is covered by the doubtful dates
+    when = NOW - timedelta(days=age)
+    app["createdDateTime"] = (NOW - timedelta(days=900) if used else when).isoformat()
+    snap.signin_activity[app["appId"]] = when if used else None
+    found = [f for f in run_scan(snap, RuleConfig(dormant_days=threshold), now=NOW).findings
+             if f.rule_id == ("NHI-DORM-001" if used else "NHI-DORM-002") and f.entity_name == app["displayName"]]
+    assert bool(found) is fires
+    for f in found:
+        assert f.evidence["threshold_days"] == threshold
+        assert any(ln.startswith("az ad sp update") for ln in f.remediation_cli.splitlines()) is live
+
+
+@pytest.mark.parametrize("last", [None, 200])
+def test_an_app_for_personal_accounts_is_not_judged_dormant(last):
+    snap = build_demo_snapshot(NOW)
+    app = next(a for a in snap.applications if a["displayName"] == "marketing-analytics-poc")
+    snap.signin_activity[app["appId"]] = NOW - timedelta(days=last) if last else None
+
+    def fired():
+        return {r for r in rules_for(run_scan(snap, now=NOW), "marketing-analytics-poc") if r.startswith("NHI-DORM")}
+    assert fired()
+    app["signInAudience"] = "PersonalMicrosoftAccount"  # its sign-ins are in accounts nobody here can see
+    assert not fired()
+
+
+def test_without_an_app_id_nothing_is_called_never_used():
+    snap = build_demo_snapshot(NOW)
+    sp = next(s for s in snap.service_principals if s["displayName"] == "Acme Cloud Backup")
+    sp["passwordCredentials"] = [{"keyId": "k", "displayName": "x", "startDateTime": "2026-01-01T00:00:00Z",
+                                  "endDateTime": "2027-12-01T00:00:00Z"}]
+    snap.signin_activity.pop(sp["appId"], None)
+    assert "NHI-DORM-002" in rules_for(run_scan(snap, now=NOW), "Acme Cloud Backup")
+    sp["appId"] = None
+    p = run_scan(snap, now=NOW)
+    assert "NHI-DORM-002" not in rules_for(p, "Acme Cloud Backup")
+    assert any(w.startswith("Last sign-in date not usable for") and sp["id"] in w for w in p.metadata.collection_warnings)
+
+
+def test_a_sign_in_before_the_creation_is_no_dormancy_at_any_threshold():
+    snap = build_demo_snapshot(NOW)
+    app = next(a for a in snap.applications if a["displayName"] == "marketing-analytics-poc")
+
+    def found(created):
+        app["createdDateTime"] = (NOW - created).isoformat()
+        return [f for f in run_scan(snap, RuleConfig(dormant_days=3), now=NOW).findings
+                if f.rule_id.startswith("NHI-DORM") and f.entity_name == app["displayName"]]
+    snap.signin_activity[app["appId"]] = NOW - timedelta(days=5)
+    assert found(timedelta(days=4)) and not found(timedelta(days=3, hours=23))  # one day of tolerance
 
 
 def test_rbac_rules_skipped_without_azure_data():

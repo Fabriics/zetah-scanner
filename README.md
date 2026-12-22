@@ -209,7 +209,12 @@ what the section does not cover yet. The record is new in contract version 2
   or "bot" count only next to an AI term, so unlabelled agents may be missing.
 - An app registration and its service principal are separate objects in Entra and are listed as two
   identities, so identity counts are higher than the number of applications.
-- Dormancy uses sign-in activity per application, not per credential.
+- Dormancy uses sign-in activity per application, not per credential. That activity includes the use of the app as a
+  resource and sign-ins that did not complete, so an identity with activity may still hold credentials nobody uses.
+- A sign-in date that cannot be read, or that cannot be right (more than a day earlier than the application or later
+  than the scan), never counts as "never used" or as dormant. A warning counts these applications and names the first
+  five; the record of each identity says it.
+- A PDF made from a saved scan (`--from-json`) needs the same `--dormant-days` as the scan, if it was not 90.
 - Only the Microsoft global cloud is supported.
 - Readiness means visibility and identity hygiene; licensing and migration tooling are out of scope.
 

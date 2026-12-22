@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 _FRACTION = re.compile(r"(\.\d{6})\d+")
+_SHORT_OFFSET = re.compile(r"([+-])(\d:\d\d)$")  # "-8:00", as Microsoft Learn writes it in its examples
 
 # Start of the collection warning raised when Entra Agent ID identities cannot be listed.
 AGENT_ID_UNREADABLE = "Entra Agent ID identities not read"
@@ -20,6 +21,10 @@ AGENT_ID_UNREADABLE = "Entra Agent ID identities not read"
 CHAINS_NOT_SEARCHED = "Attack chains not fully searched, reads missing or partial: "
 
 
+# Start of the warning run_scan adds when Entra listed sign-ins whose date cannot be read or cannot be right
+SIGN_INS_UNUSABLE = "Last sign-in date not usable for"
+# Start of the warning of the collector for the rows of the sign-in report that name no application
+SIGN_INS_NAMELESS = "Sign-in rows without an application id"
 # The one warning that is not about a missing read: what it names was never part of the scanned tenant
 OTHER_TENANTS = "Azure subscription(s) of other tenants left out of this scan"
 # How the warnings of the collector start: the only trace of a missing read when the chain rules did not run
@@ -31,6 +36,8 @@ _PARTIAL_WARNINGS = {
     "Federated credentials of app registrations not read": "app_federated_credentials",
     "Federated credentials of managed identities not read": "mi_federated_credentials",
     "Managed identity federated credentials not read": "mi_federated_credentials",
+    SIGN_INS_UNUSABLE: "sign_ins",
+    SIGN_INS_NAMELESS: "sign_ins",
 }
 
 
@@ -65,16 +72,47 @@ SRC_SIGNIN_ACTIVITY = "GET /beta/reports/servicePrincipalSignInActivities"
 SRC_AZURE_RBAC = "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
 
 
+def iso_utc(d: datetime) -> str:
+    """ISO 8601 with a trailing "Z". The year is padded here: on Linux strftime writes year 1 as "1", which no reader
+    takes for a date."""
+    return f"{d.year:04d}{d.strftime('-%m-%dT%H:%M:%SZ')}"
+
+
 def parse_graph_datetime(value: Optional[str]) -> Optional[datetime]:
     """Graph/ARM timestamps -> aware UTC datetime (handles 'Z' and 7-digit fractions)."""
     if not value or not isinstance(value, str) or len(value) > 40:
         return None
-    value = _FRACTION.sub(r"\1", value.replace("Z", "+00:00"))
+    value = _SHORT_OFFSET.sub(r"\g<1>0\2", _FRACTION.sub(r"\1", value.replace("Z", "+00:00")))
     try:
         parsed = datetime.fromisoformat(value)
-    except ValueError:  # a malformed date reads as unknown: one bad value must not stop the scan
+        return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+    except (ValueError, OverflowError):  # a malformed date reads as unknown: one bad value must not stop the scan
         return None
-    return (parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)).astimezone(timezone.utc)
+
+
+# Entra did not exist yet: "0001-01-01" is how .NET writes "no date"
+FIRST_DATE = datetime(2000, 1, 1, tzinfo=timezone.utc)
+_DAY = timedelta(days=1)
+
+
+def creation_date(created: Optional[datetime], now: datetime) -> Optional[datetime]:
+    """The creation date, or None when it was not read or cannot be right."""
+    return created if created and created >= FIRST_DATE and created - now <= _DAY else None
+
+
+def sign_in_doubt(last: Optional[datetime], created: Optional[datetime], now: datetime) -> Optional[str]:
+    """Why the date of the last sign-in cannot be right: "impossible", "after_scan" or "before_creation"; None when it
+    can. Such a date proves neither use nor silence. One day of tolerance: the two dates come from different clocks."""
+    if last is None:
+        return None
+    if last < FIRST_DATE:
+        return "impossible"
+    if last - now > _DAY:
+        return "after_scan"
+    born = creation_date(created, now)
+    if born and born - last > _DAY:
+        return "before_creation"
+    return None
 
 
 def credential_metadata(obj: dict[str, Any]) -> list[dict[str, Any]]:
@@ -146,6 +184,10 @@ class TenantSnapshot:
     # (service principals only), or None when that API's grants could not be read. An API whose service principal
     # is not in the tenant has an empty list: nothing can be granted on it. The whole field is None when not read.
     resource_app_role_assignments: Optional[dict[str, Optional[list[dict[str, Any]]]]] = None
+    # appIds the sign-in report lists without a date the scanner can read: whether and when they signed in is unknown
+    signin_unreadable: set[str] = field(default_factory=set)
+    # Rows of the sign-in report without an appId: with any, "never signed in" is not proven for anyone
+    signin_nameless: int = 0
     # Reads that answered only in part (one subscription refused, the others read), by the name chains.not_read uses.
     partial_reads: set[str] = field(default_factory=set)
     # resource appId -> appRoleId -> permission value

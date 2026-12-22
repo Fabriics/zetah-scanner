@@ -1,3 +1,5 @@
+import io
+import re
 import shlex
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,11 +13,11 @@ from src.nhi_scanner.cli import main
 from src.nhi_scanner.commands import is_safe_live
 from src.nhi_scanner.demo import build_demo_snapshot
 from src.nhi_scanner.engine import run_scan
-from src.nhi_scanner.models import EntityType, FindingCategory
-from src.nhi_scanner.pdf_report import CODE_CHARS, _access_lines, _command_lines, _Report, write_pdf_report
+from src.nhi_scanner.models import EntityType, FindingCategory, SectionStatus
+from src.nhi_scanner.pdf_report import CATEGORY_RECOMMENDATION, CODE_CHARS, _access_lines, _command_lines, _Report, write_pdf_report
 from src.nhi_scanner.report import render
-from src.nhi_scanner.rules import RULES
-from src.nhi_scanner.snapshot import _PARTIAL_WARNINGS, AGENT_ID_UNREADABLE, OTHER_TENANTS
+from src.nhi_scanner.rules import RULES, RuleConfig
+from src.nhi_scanner.snapshot import _PARTIAL_WARNINGS, AGENT_ID_UNREADABLE, OTHER_TENANTS, SIGN_INS_NAMELESS, SIGN_INS_UNUSABLE
 from src.nhi_scanner.vendors import summary_line, vendor_view
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
@@ -343,6 +345,177 @@ def test_only_a_long_silence_suggests_to_disable(days, says):
     assert says in text and ("disable" in text) == (says == "disable it first")
 
 
+DISABLE = re.compile(r"\bdisable\b(?! that)")
+
+
+@pytest.mark.parametrize("created,says,disable", [
+    (0, "may not have started working yet", False), (5, "may not have started working yet", False),
+    (89, "89 days before the scan: it may not have started", False), (-2, "its creation date was not read", False),
+    (90, "in the 90 days since it was created", True), (400, "in the 400 days since it was created", True),
+    (None, "its creation date was not read or cannot be right: it may be new", False),
+    (datetime(1, 1, 1, tzinfo=timezone.utc), "its creation date was not read", False),  # .NET's "no date"
+])
+def test_a_new_identity_that_never_signed_in_is_not_told_to_be_disabled(created, says, disable):
+    p, r = _report(build_demo_snapshot(NOW))
+    e = _entity(p, "payments-api")
+    e.last_sign_in = None
+    e.created_datetime = NOW - timedelta(days=created) if isinstance(created, int) else created
+    text = r.before_changing(e)
+    assert says in text and bool(DISABLE.search(text)) is disable
+
+
+@pytest.mark.parametrize("last,created,says", [
+    (datetime(1, 1, 1, tzinfo=timezone.utc), 400, "is not a possible date"),
+    (NOW - timedelta(days=200), 100, "is earlier than its creation"),
+    (NOW + timedelta(days=30), 400, "is later than the scan"),
+])
+def test_a_sign_in_date_that_cannot_be_right_is_no_silence(last, created, says):
+    snap = build_demo_snapshot(NOW)
+    app = next(a for a in snap.applications if a["displayName"] == "legacy-hr-sync")
+    snap.signin_activity[app["appId"]] = last
+    app["createdDateTime"] = (NOW - timedelta(days=created)).isoformat()
+    p, r = _report(snap)
+    e = _entity(p, "legacy-hr-sync")
+    assert says in r.before_changing(e) and not DISABLE.search(r.before_changing(e))
+    assert "(unreliable)" in r.last_seen(e) and "cannot be right" in r.involved(e)
+    assert not [f for f in p.findings if f.rule_id.startswith("NHI-DORM") and f.entity_name == "legacy-hr-sync"]
+    assert any(w.startswith(SIGN_INS_UNUSABLE) and app["appId"] in w for w in p.metadata.collection_warnings)
+    assert r.checked(FindingCategory.DORMANT_NHI) == "some"
+
+
+def test_a_sign_in_of_this_week_counts_even_before_the_creation_date():
+    p, r = _report(build_demo_snapshot(NOW))
+    e = _entity(p, "payments-api")
+    e.last_sign_in, e.created_datetime = NOW - timedelta(days=5), NOW - timedelta(days=1)
+    assert "something uses it" in r.before_changing(e)
+    e.last_sign_in = NOW + timedelta(hours=1)  # a clock an hour ahead is not a wrong date
+    assert "something uses it" in r.before_changing(e)
+
+
+def test_a_sign_in_without_a_readable_date_is_never_never(tmp_path):
+    snap = build_demo_snapshot(NOW)
+    app_id = _sp(snap, "marketing-analytics-poc")["appId"]  # never used in the demo: NHI-DORM-002 fires on it
+    snap.signin_activity[app_id], snap.signin_unreadable = None, {app_id}
+    p, r = _report(snap)
+    e = _entity(p, "marketing-analytics-poc")
+    assert "whether and when it was used is not known" in r.before_changing(e) and r.last_seen(e) == "Not read"
+    assert e.record.activity.status is SectionStatus.NOT_READ
+    assert not [f for f in p.findings if f.rule_id == "NHI-DORM-002" and f.entity_name == "marketing-analytics-poc"]
+    text = " ".join(pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))[1].split())
+    assert "None found, not all read" in text and app_id in text
+
+
+@pytest.mark.parametrize("name,change,says", [
+    ("func-invoice-processor", {}, "whoever runs the Azure resource"),
+    ("Finance Copilot Agent", {}, "accepts other tenants"),
+    ("payments-api", {"last_sign_in": NOW - timedelta(days=3)}, "make sure nothing stopped working"),
+    ("payments-api", {"last_sign_in": NOW - timedelta(days=200)}, "enable it again, then clean up"),
+    ("payments-api", {"last_sign_in": NOW + timedelta(days=30)}, "cannot be right: it may have been in use"),
+    ("payments-api", {"last_sign_in": NOW - timedelta(days=20), "created_datetime": NOW - timedelta(days=5)}, "cannot be right"),
+    ("payments-api", {"last_sign_in": None, "created_datetime": NOW - timedelta(days=3)}, "created 3 days before the scan"),
+    ("payments-api", {"last_sign_in": None, "created_datetime": None}, "creation date was not read"),
+    ("payments-api", {"last_sign_in": None, "created_datetime": NOW - timedelta(days=400)}, "enable it again, then clean up"),
+])
+def test_a_disabled_identity_is_cleaned_up_only_when_that_breaks_nothing(name, change, says):
+    p, r = _report(build_demo_snapshot(NOW))
+    e = _entity(p, name)
+    e.is_enabled = False
+    for k, v in change.items():
+        setattr(e, k, v)
+    assert "already disabled" in r.before_changing(e) and says in r.before_changing(e)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("report_read", [True, False])
+def test_unread_sign_ins_never_lead_to_disable_or_clean_up(enabled, report_read):
+    snap = build_demo_snapshot(NOW)
+    sp = _sp(snap, "legacy-hr-sync")
+    sp["accountEnabled"] = enabled
+    if report_read:
+        snap.signin_activity[sp["appId"]], snap.signin_unreadable = None, {sp["appId"]}
+    else:
+        snap.signin_activity = None
+    p, r = _report(snap)
+    text = r.before_changing(_entity(p, "legacy-hr-sync"))
+    assert "Ask before" in text or "ask before" in text
+    assert "disable it first" not in text and "then clean up" not in text
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_an_audience_that_was_not_read_is_not_this_tenant_only(enabled):
+    snap = build_demo_snapshot(NOW)
+    sp = _sp(snap, "legacy-hr-sync")
+    sp["accountEnabled"] = enabled
+    next(a for a in snap.applications if a["appId"] == sp["appId"])["signInAudience"] = None
+    p, r = _report(snap)
+    for e in (x for x in p.entities if x.display_name == "legacy-hr-sync"):
+        assert "which tenants the app accepts was not read" in r.before_changing(e)
+        assert "disable it first" not in r.before_changing(e) and "then clean up" not in r.before_changing(e)
+    if enabled:
+        f = next(f for f in p.findings if f.rule_id == "NHI-DORM-001" and f.entity_name == "legacy-hr-sync")
+        assert not [ln for ln in f.remediation_cli.splitlines() if ln and not ln.startswith("#")]
+
+
+def test_what_was_partly_read_is_said_wherever_the_report_counts_it(tmp_path):
+    snap = build_demo_snapshot(NOW)
+    vendor = _sp(snap, "Acme Cloud Backup")
+    snap.signin_activity[_sp(snap, "payments-api")["appId"]] = datetime(1, 1, 1, tzinfo=timezone.utc)
+    snap.signin_unreadable = {vendor["appId"]}
+    snap.signin_activity[vendor["appId"]] = None
+    p, r = _report(snap)
+    text = " ".join(pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))[1].split())
+    assert "Dormant or unused with valid credentials, not all read" in text and "Partly read" in text
+    assert r.checked(FindingCategory.ATTACK_CHAIN) == "all"  # no chain rests on a sign-in
+    assert "cannot be right" in _entity(p, "payments-api").record.activity.note
+    assert not [f for f in p.findings if f.entity_id == vendor["id"] and f.evidence.get("sign_in_read") is True]
+    con = Console(file=io.StringIO(), width=220)
+    render(p, con)
+    assert "unclear date" in con.file.getvalue() and "not read" in con.file.getvalue()
+    p.metadata.collection_warnings = []  # a scan saved before the warning existed
+    assert _Report(p, "x").checked(FindingCategory.DORMANT_NHI) == "some"
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+@pytest.mark.parametrize("org", ["tenant", None])
+def test_an_app_whose_registration_was_not_read_may_accept_other_tenants(enabled, org):
+    snap = build_demo_snapshot(NOW)
+    sp = _sp(snap, "legacy-hr-sync")
+    app = next(a for a in snap.applications if a["appId"] == sp["appId"])
+    snap.applications.remove(app)
+    sp.update(accountEnabled=enabled, passwordCredentials=app["passwordCredentials"],
+              appOwnerOrganizationId=snap.tenant_id if org else None)
+    p, r = _report(snap)
+    e = _entity(p, "legacy-hr-sync")
+    assert "which tenants the app accepts was not read" in r.before_changing(e)
+    found = [f for f in p.findings if f.rule_id == "NHI-DORM-001" and f.entity_id == e.entity_id]
+    assert bool(found) is enabled
+    assert not [ln for f in found for ln in f.remediation_cli.splitlines() if ln and not ln.startswith("#")]
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_rows_without_an_application_id_leave_never_used_unproven(enabled):
+    snap = build_demo_snapshot(NOW)
+    sp = _sp(snap, "marketing-analytics-poc")
+    sp["accountEnabled"] = enabled
+    snap.signin_nameless, snap.warnings = 1, [*snap.warnings, f"{SIGN_INS_NAMELESS}: 1 left out"]
+    p, r = _report(snap)
+    text = r.before_changing(_entity(p, "marketing-analytics-poc"))
+    assert "rows that name no application" in text and "disable it first" not in text and "then clean up" not in text
+    found = [f for f in p.findings if f.rule_id == "NHI-DORM-002" and f.entity_name == "marketing-analytics-poc"]
+    assert bool(found) is enabled
+    assert not [ln for f in found for ln in f.remediation_cli.splitlines() if ln and not ln.startswith("#")]
+    e = _entity(p, "legacy-hr-sync")  # a sign-in that was read is still a sign-in
+    assert "disable it first" in r.before_changing(e)
+
+
+def test_the_summary_asks_before_it_says_to_disable():
+    text = CATEGORY_RECOMMENDATION[FindingCategory.DORMANT_NHI]
+    assert text.index("Confirm") < text.index("disable")
+    for r in RULES:
+        if r.rule_id.startswith("NHI-DORM"):
+            assert r.action.startswith("Confirm") and "disable" in r.action
+
+
 def _person(name, enabled=True, kind=USER):
     return {"@odata.type": kind, "id": f"id-{name}", "userPrincipalName": name if kind == USER else None,
             "displayName": name, "accountEnabled": enabled}
@@ -520,10 +693,13 @@ def test_a_read_that_failed_marks_every_check_that_rests_on_it(warning, partial,
     assert not [i for i in partial if r.read_in_full(rules[i])] and not [i for i in whole if not r.read_in_full(rules[i])]
 
 
-def test_the_warnings_the_report_looks_for_are_the_ones_the_collector_writes():
+def test_the_warnings_the_report_looks_for_are_the_ones_the_scanner_writes():
     source = Path("src/nhi_scanner/collector.py").read_text(encoding="utf-8")
+    engine = Path("src/nhi_scanner/engine.py").read_text(encoding="utf-8")
+    named = {AGENT_ID_UNREADABLE: "{AGENT_ID_UNREADABLE}" in source, SIGN_INS_NAMELESS: "{SIGN_INS_NAMELESS}" in source,
+             SIGN_INS_UNUSABLE: "{SIGN_INS_UNUSABLE}" in engine}
     for start in _PARTIAL_WARNINGS:
-        assert start in source or start == AGENT_ID_UNREADABLE and "{AGENT_ID_UNREADABLE}" in source
+        assert start in source or named.get(start)
 
 
 def test_a_run_of_continued_lines_longer_than_a_page_does_not_stop_the_report(demo_payload, tmp_path):

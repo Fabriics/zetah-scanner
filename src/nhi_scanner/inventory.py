@@ -159,7 +159,7 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
                 display_name=sp.get("displayName") or sp["id"],
                 entity_type=etype,
                 created_datetime=parse_graph_datetime(app.get("createdDateTime")) if app else None,
-                last_sign_in=signin.get(sp.get("appId")),
+                last_sign_in=signin.get(sp["appId"]) if sp.get("appId") else None,
                 is_enabled=sp.get("accountEnabled", True),
                 owners=owners,
                 raw_metadata=raw,

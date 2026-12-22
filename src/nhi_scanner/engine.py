@@ -10,9 +10,10 @@ from pydantic import BaseModel
 
 from .inventory import build_inventory
 from .models import CONTRACT_VERSION, FindingCategory, ScanMetadata, SecurityFinding, Severity, SummaryCounts, ZetahScanPayload
+from .commands import CONTROL
 from .rules import RuleConfig, build_context, run_rules
 from .chains import not_read  # after rules, which registers the chain rules
-from .snapshot import CHAINS_NOT_SEARCHED, TenantSnapshot
+from .snapshot import CHAINS_NOT_SEARCHED, SIGN_INS_UNUSABLE, TenantSnapshot, sign_in_doubt
 
 # (weight per finding, most points the severity can cost in total). Each
 # severity's penalty approaches its cap hyperbolically (cap * x / (x + cap)), so
@@ -57,6 +58,13 @@ def run_scan(
     # the chain rules ran, so a consumer would read "no finding" as "no chain": say when they could not see everything
     gaps = not_read(ctx) if "NHI-CHAIN-001" in evaluated else []
     warnings = [*snap.warnings, f"{CHAINS_NOT_SEARCHED}{', '.join(gaps)}."] if gaps else list(snap.warnings)
+    # the dormancy rules skip these identities, so "no finding" is not "not dormant"
+    unusable = sorted({e.app_id or e.entity_id for e in inv.entities if (
+        e.app_id in snap.signin_unreadable or sign_in_doubt(e.last_sign_in, e.created_datetime, now) if e.app_id else
+        snap.signin_activity is not None and e.record and e.record.credentials.items)})
+    if unusable:
+        warnings.append(f"{SIGN_INS_UNUSABLE} {len(unusable)} application(s), so dormancy is not judged for them: "
+                        f"{', '.join(CONTROL.sub('?', a) for a in unusable[:5])}{', ...' if len(unusable) > 5 else ''}")
     entities = sorted(inv.entities, key=lambda e: (e.entity_type.value, e.display_name.lower()))
 
     payload = ZetahScanPayload(
