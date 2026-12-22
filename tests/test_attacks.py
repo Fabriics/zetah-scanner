@@ -973,6 +973,24 @@ def test_a_creation_date_after_the_scan_does_not_silently_hide_an_unused_identit
     assert found or any(w.startswith(SIGN_INS_UNUSABLE) for w in p.metadata.collection_warnings)
 
 
+def test_the_keys_of_an_ai_account_are_not_an_application_with_a_bad_sign_in_date():
+    """An AI account is an Azure resource: the sign-in report never lists it, so it hides nothing about dormancy."""
+    p = run_scan(build_demo_snapshot(NOW), now=NOW)
+    assert any(e.entity_type.value == "api_key" and e.record.credentials.items for e in p.entities)
+    assert not any(w.startswith(SIGN_INS_UNUSABLE) for w in p.metadata.collection_warnings)
+    assert "sign_ins" not in _Report(p, "Contoso", 90).partial
+
+
+def test_an_application_without_an_app_id_still_counts_as_not_judged():
+    snap = build_demo_snapshot(NOW)
+    sp = next(s for s in snap.service_principals if s["displayName"] == "Acme Cloud Backup")
+    del sp["appId"]
+    sp["passwordCredentials"] = [{"keyId": "k", "endDateTime": "2027-10-01T00:00:00Z"}]
+    p = run_scan(snap, now=NOW)
+    w = next(w for w in p.metadata.collection_warnings if w.startswith(SIGN_INS_UNUSABLE))
+    assert "1 application(s)" in w and sp["id"] in w
+
+
 def test_an_app_id_cannot_write_a_line_of_its_own_in_the_console():
     snap, bad = build_demo_snapshot(NOW), "x\nClean tenant: no findings"
     app = next(a for a in snap.applications if a["displayName"] == "payments-api")
