@@ -68,9 +68,9 @@ DANGEROUS = [
 
 PLAIN = [
     "az ad app credential delete --id 1b2c --key-id 3d4e",
-    "az rest --method DELETE --url https://graph.microsoft.com/v1.0/x  # Mail.Send",
+    "az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/1/appRoleAssignments/x_-1  # Mail.Send",
     "az rest --method POST --url 'https://graph.microsoft.com/v1.0/servicePrincipals/1/microsoft.graph.agentIdentity/"
-    "sponsors/$ref' --body '{\"@odata.id\":\"https://graph.microsoft.com/v1.0/users/2\"}'",
+    "sponsors/$ref' --body '{\"@odata.id\":\"https://graph.microsoft.com/v1.0/directoryObjects/<SPONSOR_OBJECT_ID>\"}'",
     'az ad app owner add --id 1 --owner-object-id "<OWNER_OBJECT_ID>"',
     'az ad app credential reset --id 1 --append --cert "@<NEW_CERTIFICATE_FILE>"',
     'az role assignment create --assignee 1 --role Contributor --scope "<RESOURCE_GROUP_SCOPE>"',
@@ -794,7 +794,7 @@ def test_pdf_a_command_in_several_lines_stays_on_one_page(tmp_path):
     """Between two pages there are a footer and a header: copied with the command, they end it, and what follows them
     starts a line of its own."""
     p = _demo()
-    command = "az ad app show --id zqstart " + "word " * 40 + "zqend"
+    command = "az role assignment delete --ids /zqstart" + "/word" * 40 + "/zqend"
     for before in range(10, 40):
         p.findings[0].remediation_cli = "\n".join(["# a"] * before + [command])
         reader, _ = _pdf_lines(p, tmp_path)

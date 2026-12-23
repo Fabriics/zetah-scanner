@@ -1089,7 +1089,7 @@
           "type": "string"
         },
         "scanner_version": {
-          "default": "0.3.0",
+          "default": "0.3.1",
           "minLength": 1,
           "title": "Scanner Version",
           "type": "string"

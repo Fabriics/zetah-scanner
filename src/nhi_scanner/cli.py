@@ -96,6 +96,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         # a saved payload may have been edited by anyone: its commands pass the same check as freshly made ones
         for f in payload.findings:
             f.remediation_cli = safe_remediation(f.remediation_cli)
+            steps = f.evidence.get("steps")
+            for step in steps if isinstance(steps, list) else []:
+                if isinstance(step, dict) and "fix" in step:
+                    step["fix"] = safe_remediation(str(step["fix"]))
         org_name = args.org_name or payload.metadata.tenant_id
     else:
         cfg = RuleConfig(dormant_days=args.dormant_days)

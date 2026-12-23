@@ -601,10 +601,11 @@ def test_a_check_that_did_not_run_is_not_a_zero(tmp_path):
 
 
 @pytest.mark.parametrize("command", [
-    "az role assignment delete --ids " + "/a" * 150 + " --yes",
-    "az rest --method PATCH --url https://graph.microsoft.com/v1.0/x --body '" + '{"a": "b c", ' * 30 + "}'",
-    'az rest --method PATCH --url "https://graph.microsoft.com/v1.0/' + "x y" * 120 + '" --body "' + "z" * 200 + '"',
-    "az ad app show --id " + "word " * 60 + "# " + "why this is here " * 20,
+    "az role assignment delete --ids " + "/a" * 150,
+    "az ad app federated-credential create --id x --parameters '" + '{"subject": "repo:<ORG>/<REPO>:environment:production", "audiences": ['
+    + '"api://x", ' * 30 + "\"api://y\"]}'",
+    'az role assignment delete --ids "' + "/a(b)" * 120 + '"',
+    "az ad app show --id " + "w" * 90 + "  # " + "why this is here " * 20,
 ])
 def test_a_wrapped_command_still_runs_as_one(command):
     assert is_safe_live(command)
@@ -612,7 +613,8 @@ def test_a_wrapped_command_still_runs_as_one(command):
     assert len(lines) > 1 and max(map(len, lines)) <= CODE_CHARS
     live = [ln for ln in lines if not ln.startswith("# ")]
     assert all(ln.endswith("\\") for ln in live[:-1]) and not live[-1].endswith("\\")
-    assert all(ln.count("'") % 2 == 0 for ln in live)  # no break inside single quotes, where a backslash is text
+    # no break inside quotes: a backslash is text in single ones, and a line copied alone would have lost them
+    assert all(ln.replace('"', "").count("'") % 2 == 0 and ln.replace("'", "").count('"') % 2 == 0 for ln in live)
     held = _command_lines("# " + command)  # left for the reader to enable: the same once one "#" is removed
     assert len(held) > 1 and all(ln.startswith("# ") and len(ln) <= CODE_CHARS for ln in held)
     enabled = "\n".join(ln[2:] for ln in held).replace("\\\n", "").split("\n")[0]

@@ -55,7 +55,7 @@ from .models import (
     ZetahScanPayload,
 )
 from .readiness import agent_readiness
-from .commands import _command_part, is_safe_live, safe_remediation
+from .commands import _command_part, is_safe_held, looks_held, quiet, safe_remediation
 from .rules import RULES, Rule, RuleConfig, audience_not_read
 from .snapshot import OTHER_TENANTS, SIGN_INS_NAMELESS, creation_date, partial_reads, sign_in_doubt
 from .vendors import VENDOR_RULE, Vendor, summary_line, vendor_view
@@ -279,9 +279,13 @@ def _wrap_comment(line: str, width: int = 0) -> list[str]:
     if len(line) <= width:
         return [line]
     held = line.lstrip("# ")
-    if is_safe_live(held):  # a command left for the reader to enable: whole again once one "#" is removed
+    if is_safe_held(held) and _command_part(held) is not None:
+        # a command left for the reader to enable: whole again once one "#" is removed
         return ["# " + x for x in _wrap_command(held, width - 2)]  # its own note keeps a "#" even then
-    return ["# " + x for x in textwrap.wrap(line.lstrip("#").strip(), width - 2, break_on_hyphens=False)] or ["#"]
+    # each line is made harmless by itself: one copied without the others has lost the quote that opened before it
+    # and the ones after the first say so: a name may have put there what reads as a command, or as advice of the report
+    lines = map(quiet, textwrap.wrap(line.lstrip("#").strip(), width - 6, break_on_hyphens=False))
+    return [f"# ... {x}" if i or looks_held(x) else f"# {x}" for i, x in enumerate(lines)] or ["#"]
 
 
 def _wrap_command(line: str, width: int = 0) -> list[str]:
@@ -301,11 +305,10 @@ def _wrap_command(line: str, width: int = 0) -> list[str]:
         head, rest = rest[:cut], rest[cut:]
         for c in head:
             quote = "" if c == quote else quote or (c if c in "'\"" else "")
-        # a backslash means nothing inside single quotes: they close before the break and open again after it
-        single = "'" if quote == "'" else ""
-        out.append(head + single + "\\")
-        if single:
-            rest, quote = single + rest, ""
+        # quotes close before the break and open again after it: a backslash means nothing inside single ones, and a line
+        # copied alone would be without the quote that protects it
+        out.append(head + quote + "\\")
+        rest, quote = quote + rest, ""
     return out + [rest] + (_wrap_comment(comment, width) if comment else [])
 
 
@@ -315,7 +318,7 @@ def _command_lines(text: str) -> list[str]:
     drawn = "\n".join(_plain(line, MAX_PARAGRAPH) for line in safe_remediation(text).split("\n"))
     lines = safe_remediation(drawn).split("\n")
     if len(lines) > COMMAND_LINES:
-        lines = lines[:COMMAND_LINES] + [f"# … {len(lines) - COMMAND_LINES} more lines in the JSON payload (--json)"]
+        lines = lines[:COMMAND_LINES] + [f"# ... {len(lines) - COMMAND_LINES} more lines in the JSON payload (--json)"]
     return [x for line in lines for x in (_wrap_comment(line) if line.startswith("#") else _wrap_command(line))]
 
 

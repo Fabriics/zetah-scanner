@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.1 (2026-12-23)
+
+**Security: do not paste the commands of reports made by earlier versions, also when reopened from JSON. Scan again.**
+- The command suggested to replace a flexible GitHub credential (`NHI-SEC-006`, in 0.2.0 and 0.3.0) copied the
+  credential's audiences without checking them. Who can edit that credential could write one that starts a command of
+  their choice when the line is run, or only pasted in zsh with its "#". Anything but a plain audience is now a
+  placeholder.
+- An interactive zsh, the default shell of macOS, does not know comments by default: pasted there, a line that starts with
+  "#" can still run what follows a `;` or sits in `$(...)`. In 0.3.0 the comments of an attack chain (`NHI-CHAIN-001`,
+  `NHI-CHAIN-002`) quote names of the tenant, so the name of an app could start a command.
+- If you already pasted commands of these findings, read them again in the report: an audience or a name with quotes, `;` or
+  `$(` in it is the sign. If you find one, treat it as a command run on your computer with your Azure sign-in.
+- In every version up to 0.3.0, the commented line of `NHI-SEC-005` that stores a new secret in Key Vault created that
+  secret when pasted in zsh, and stored it nowhere. If you pasted it, open "Certificates & secrets" of the app the finding
+  names, and delete the secret described as "rotated" that nobody uses.
+- `--from-json` let through commands that a scan never writes. In a payload edited by someone else, a runnable line could
+  make `az rest` send your Microsoft Graph token to another site. Now only the commands the rules write pass, with their
+  own options and requests to Graph, and commented commands are checked like the runnable ones, in the evidence of a chain
+  too. A payload saved by an older version may show `[blocked]` on a command that has changed since: scan again.
+- Every comment, blocked lines included, is now written so that zsh and bash do nothing with it even when they read it as
+  words, also when a single line is copied from the PDF. For this a name in a comment can lose its quotes, brackets and
+  accents, and letters of other alphabets become `?`; the text of the finding has it as it is. A name can no longer draw a
+  line in the PDF that looks like a command to enable.
+
+**Other fixes.** Half an emoji in any name of the tenant no longer stops the whole scan. The tests use pypdf 7.2.0, which
+fixes CVE-2026-150312; the scanner itself does not use pypdf.
+
 ## 0.3.0 (2026-12-22)
 
 The scanner now follows how an attacker moves from one identity to the next, groups third-party apps by vendor, reads

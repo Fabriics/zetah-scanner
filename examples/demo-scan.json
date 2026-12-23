@@ -1,10 +1,10 @@
 {
   "metadata": {
     "contract_version": 2,
-    "scan_id": "b781120f-caa6-4e67-893c-6a1d17687396",
+    "scan_id": "cdce30ab-15d7-490f-9369-ef03facf23c6",
     "tenant_id": "demo-tenant-0000",
-    "scan_timestamp": "2026-12-22T10:55:18Z",
-    "scanner_version": "0.3.0",
+    "scan_timestamp": "2026-12-23T08:53:12Z",
+    "scanner_version": "0.3.1",
     "hygiene_score": 0,
     "summary_counts": {
       "by_severity": {
@@ -58,8 +58,8 @@
       "app_id": "d5aea2f1-96ea-57c8-9073-7420aec22627",
       "display_name": "Finance Copilot Agent",
       "entity_type": "ai_agent",
-      "created_datetime": "2026-05-26T10:55:18Z",
-      "last_sign_in": "2026-12-21T07:55:18Z",
+      "created_datetime": "2026-05-27T08:53:12Z",
+      "last_sign_in": "2026-12-22T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": true,
@@ -84,7 +84,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -97,7 +97,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -114,15 +114,15 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "5436ed7a-ccad-568e-a6d4-7125229b20e6",
               "kind": "client_secret",
               "display_name": "prod",
-              "start": "2026-06-05T10:55:18Z",
-              "end": "2028-06-04T10:55:18Z",
+              "start": "2026-06-06T08:53:12Z",
+              "end": "2028-06-05T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -132,7 +132,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -141,7 +141,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -163,7 +163,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -172,7 +172,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -181,7 +181,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -196,9 +196,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-21T07:55:18Z"
+          "last_sign_in": "2026-12-22T05:53:12Z"
         }
       }
     },
@@ -207,8 +207,8 @@
       "app_id": "b546d1a2-b2bd-5644-b647-b4517d6241dd",
       "display_name": "Helpdesk Assistant",
       "entity_type": "ai_agent",
-      "created_datetime": "2026-08-24T10:55:18Z",
-      "last_sign_in": "2026-12-19T07:55:18Z",
+      "created_datetime": "2026-08-25T08:53:12Z",
+      "last_sign_in": "2026-12-20T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "it-ops@demo-corp.example"
@@ -237,7 +237,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -250,7 +250,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -276,7 +276,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -285,7 +285,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -294,7 +294,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -312,7 +312,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": [
             {
@@ -343,7 +343,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -352,7 +352,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -361,9 +361,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-19T07:55:18Z"
+          "last_sign_in": "2026-12-20T05:53:12Z"
         }
       }
     },
@@ -373,7 +373,7 @@
       "display_name": "id-foundry-research-agent",
       "entity_type": "ai_agent",
       "created_datetime": null,
-      "last_sign_in": "2026-12-21T07:55:18Z",
+      "last_sign_in": "2026-12-22T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": false,
@@ -399,7 +399,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -411,7 +411,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "A managed identity is bound to an Azure resource and has no owners by design.",
           "items": []
         },
@@ -427,7 +427,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Managed identity credentials are handled by Azure and never listed.",
           "items": []
         },
@@ -436,7 +436,7 @@
           "sources": [
             "GET ARM .../userAssignedIdentities/{name}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -456,7 +456,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -474,7 +474,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -483,7 +483,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -492,7 +492,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -501,9 +501,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-21T07:55:18Z"
+          "last_sign_in": "2026-12-22T05:53:12Z"
         }
       }
     },
@@ -513,7 +513,7 @@
       "display_name": "Nimbus AI Assistant",
       "entity_type": "ai_agent",
       "created_datetime": null,
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": false,
@@ -539,7 +539,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -551,7 +551,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Published by another organization: its owners and app credentials live in that tenant.",
           "items": []
         },
@@ -567,7 +567,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Credentials on the publisher's app registration are not visible from this tenant.",
           "items": []
         },
@@ -583,7 +583,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": []
         },
@@ -592,7 +592,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": [
             {
@@ -665,7 +665,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -674,7 +674,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -683,9 +683,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -726,7 +726,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/microsoft.graph.agentIdentity"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -738,7 +738,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/microsoft.graph.agentIdentity"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -747,7 +747,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{id}/microsoft.graph.agentIdentity/sponsors"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -765,7 +765,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/microsoft.graph.agentIdentity"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -781,7 +781,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -795,7 +795,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -804,7 +804,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -813,7 +813,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -822,7 +822,7 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "last_sign_in": null
         }
@@ -861,7 +861,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/microsoft.graph.agentIdentity"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -873,7 +873,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/microsoft.graph.agentIdentity"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -882,7 +882,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{id}/microsoft.graph.agentIdentity/sponsors"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -891,7 +891,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/microsoft.graph.agentIdentity"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -907,7 +907,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -921,7 +921,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -930,7 +930,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -939,7 +939,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -948,7 +948,7 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "last_sign_in": null
         }
@@ -980,7 +980,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.CognitiveServices/accounts"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Endpoint https://ais-research.cognitiveservices.azure.com/; public network access disabled; network default action Deny.",
           "description": "AIServices account in westeurope",
           "notes": null,
@@ -1006,7 +1006,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.CognitiveServices/accounts"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Two account keys accept requests while local authentication is enabled. Their values and age are never read.",
           "items": [
             {
@@ -1097,7 +1097,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.CognitiveServices/accounts"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Endpoint https://oai-finance-copilot.openai.azure.com/; public network access enabled; network default action Allow.",
           "description": "OpenAI account in westeurope",
           "notes": null,
@@ -1123,7 +1123,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.CognitiveServices/accounts"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Two account keys accept requests while local authentication is enabled. Their values and age are never read.",
           "items": [
             {
@@ -1214,7 +1214,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.CognitiveServices/accounts"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Endpoint https://oai-helpdesk.openai.azure.com/; public network access enabled; network default action Allow.",
           "description": "OpenAI account in westeurope",
           "notes": null,
@@ -1240,7 +1240,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.CognitiveServices/accounts"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Local authentication is disabled: the account keys cannot authenticate.",
           "items": []
         },
@@ -1293,8 +1293,8 @@
       "app_id": "721f86b6-720c-5b98-9376-f38c527dee54",
       "display_name": "ci-deploy-pipeline",
       "entity_type": "app_registration",
-      "created_datetime": "2024-07-05T10:55:18Z",
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "created_datetime": "2024-07-06T08:53:12Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "devops-lead@demo-corp.example"
@@ -1314,7 +1314,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -1326,7 +1326,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -1351,15 +1351,15 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "d12787a1-899f-5adf-abe1-7d48511537f4",
               "kind": "client_secret",
               "display_name": "github-actions",
-              "start": "2025-11-17T10:55:18Z",
-              "end": "2027-11-17T10:55:18Z",
+              "start": "2025-11-18T08:53:12Z",
+              "end": "2027-11-18T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -1369,7 +1369,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -1427,9 +1427,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -1438,8 +1438,8 @@
       "app_id": "d5aea2f1-96ea-57c8-9073-7420aec22627",
       "display_name": "Finance Copilot Agent",
       "entity_type": "app_registration",
-      "created_datetime": "2026-05-26T10:55:18Z",
-      "last_sign_in": "2026-12-21T07:55:18Z",
+      "created_datetime": "2026-05-27T08:53:12Z",
+      "last_sign_in": "2026-12-22T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": true,
@@ -1457,7 +1457,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -1469,7 +1469,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -1485,15 +1485,15 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "5436ed7a-ccad-568e-a6d4-7125229b20e6",
               "kind": "client_secret",
               "display_name": "prod",
-              "start": "2026-06-05T10:55:18Z",
-              "end": "2028-06-04T10:55:18Z",
+              "start": "2026-06-06T08:53:12Z",
+              "end": "2028-06-05T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -1503,7 +1503,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -1540,9 +1540,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-21T07:55:18Z"
+          "last_sign_in": "2026-12-22T05:53:12Z"
         }
       }
     },
@@ -1551,8 +1551,8 @@
       "app_id": "b546d1a2-b2bd-5644-b647-b4517d6241dd",
       "display_name": "Helpdesk Assistant",
       "entity_type": "app_registration",
-      "created_datetime": "2026-08-24T10:55:18Z",
-      "last_sign_in": "2026-12-19T07:55:18Z",
+      "created_datetime": "2026-08-25T08:53:12Z",
+      "last_sign_in": "2026-12-20T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "it-ops@demo-corp.example"
@@ -1574,7 +1574,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -1586,7 +1586,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -1611,7 +1611,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -1620,7 +1620,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -1657,9 +1657,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-19T07:55:18Z"
+          "last_sign_in": "2026-12-20T05:53:12Z"
         }
       }
     },
@@ -1668,8 +1668,8 @@
       "app_id": "4bda9395-9b53-52ca-8633-32d74601e2f9",
       "display_name": "Identity Automation",
       "entity_type": "app_registration",
-      "created_datetime": "2025-01-21T10:55:18Z",
-      "last_sign_in": "2026-12-20T07:55:18Z",
+      "created_datetime": "2025-01-22T08:53:12Z",
+      "last_sign_in": "2026-12-21T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "iam-team@demo-corp.example"
@@ -1689,7 +1689,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -1701,7 +1701,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -1726,31 +1726,31 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "e1ec685a-ba27-5f53-b7ab-6f1bfd1300e3",
               "kind": "client_secret",
               "display_name": "runner-a",
-              "start": "2026-09-13T10:55:18Z",
-              "end": "2027-09-13T10:55:18Z",
+              "start": "2026-09-14T08:53:12Z",
+              "end": "2027-09-14T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "77bcbd70-5028-5caf-a97d-a59342edc937",
               "kind": "client_secret",
               "display_name": "runner-b",
-              "start": "2026-10-23T10:55:18Z",
-              "end": "2027-10-23T10:55:18Z",
+              "start": "2026-10-24T08:53:12Z",
+              "end": "2027-10-24T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "b66b95c9-c0ce-52b6-bb19-7c54b8348583",
               "kind": "client_secret",
               "display_name": "old-runner",
-              "start": "2026-02-05T10:55:18Z",
-              "end": "2027-02-05T10:55:18Z",
+              "start": "2026-02-06T08:53:12Z",
+              "end": "2027-02-06T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -1760,7 +1760,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -1808,9 +1808,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-20T07:55:18Z"
+          "last_sign_in": "2026-12-21T05:53:12Z"
         }
       }
     },
@@ -1819,8 +1819,8 @@
       "app_id": "eb1e81d4-3c80-5f0b-bbf5-b20d1eebbd45",
       "display_name": "legacy-hr-sync",
       "entity_type": "app_registration",
-      "created_datetime": "2022-08-05T10:55:18Z",
-      "last_sign_in": "2026-04-26T07:55:18Z",
+      "created_datetime": "2022-08-06T08:53:12Z",
+      "last_sign_in": "2026-04-27T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": true,
@@ -1838,7 +1838,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -1850,7 +1850,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -1866,31 +1866,31 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "f24e500e-4aa7-5b25-9393-f9707246da17",
               "kind": "client_secret",
               "display_name": "hr-2022",
-              "start": "2023-09-09T10:55:18Z",
-              "end": "2025-11-05T10:55:18Z",
+              "start": "2023-09-10T08:53:12Z",
+              "end": "2025-11-06T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "bc9cbb91-7eb6-5c93-bdaa-a8c0e3a78805",
               "kind": "client_secret",
               "display_name": "hr-2024",
-              "start": "2025-05-01T10:55:18Z",
-              "end": "2026-09-18T10:55:18Z",
+              "start": "2025-05-02T08:53:12Z",
+              "end": "2026-09-19T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "963474b3-2d0d-587c-9259-420036e153b1",
               "kind": "client_secret",
               "display_name": "hr-2025",
-              "start": "2026-02-25T10:55:18Z",
-              "end": "2028-02-25T10:55:18Z",
+              "start": "2026-02-26T08:53:12Z",
+              "end": "2028-02-26T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -1900,7 +1900,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -1937,9 +1937,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-04-26T07:55:18Z"
+          "last_sign_in": "2026-04-27T05:53:12Z"
         }
       }
     },
@@ -1948,7 +1948,7 @@
       "app_id": "f82dda04-e8f5-5cea-91b4-5da750927a8c",
       "display_name": "marketing-analytics-poc",
       "entity_type": "app_registration",
-      "created_datetime": "2026-02-25T10:55:18Z",
+      "created_datetime": "2026-02-26T08:53:12Z",
       "last_sign_in": null,
       "is_enabled": true,
       "owners": [
@@ -1969,7 +1969,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -1981,7 +1981,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2006,15 +2006,15 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "bc38e086-30be-53cd-a622-463c5565243f",
               "kind": "client_secret",
               "display_name": "poc",
-              "start": "2026-07-07T10:55:18Z",
-              "end": "2027-01-03T10:55:18Z",
+              "start": "2026-07-08T08:53:12Z",
+              "end": "2027-01-04T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -2024,7 +2024,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2072,7 +2072,7 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "last_sign_in": null
         }
@@ -2083,8 +2083,8 @@
       "app_id": "e70a900c-9e74-58e9-b109-aa2e3b029cf1",
       "display_name": "payments-api",
       "entity_type": "app_registration",
-      "created_datetime": "2025-08-09T10:55:18Z",
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "created_datetime": "2025-08-10T08:53:12Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "payments-team@demo-corp.example"
@@ -2104,7 +2104,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -2116,7 +2116,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2141,15 +2141,15 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "6d560095-1456-5db5-9b1b-069d8a3a6e64",
               "kind": "certificate",
               "display_name": "payments-2026",
-              "start": "2026-09-23T10:55:18Z",
-              "end": "2027-09-23T10:55:18Z",
+              "start": "2026-09-24T08:53:12Z",
+              "end": "2027-09-24T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -2159,7 +2159,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2207,9 +2207,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -2218,8 +2218,8 @@
       "app_id": "c012c9f8-1c39-59a4-bbe2-66cf10d0f4f0",
       "display_name": "sharepoint-migration-tool",
       "entity_type": "app_registration",
-      "created_datetime": "2025-10-28T10:55:18Z",
-      "last_sign_in": "2026-12-18T07:55:18Z",
+      "created_datetime": "2025-10-29T08:53:12Z",
+      "last_sign_in": "2026-12-19T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "m365-admins@demo-corp.example"
@@ -2239,7 +2239,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -2251,7 +2251,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2276,7 +2276,7 @@
           "sources": [
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -2285,7 +2285,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -2322,9 +2322,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-18T07:55:18Z"
+          "last_sign_in": "2026-12-19T05:53:12Z"
         }
       }
     },
@@ -2334,7 +2334,7 @@
       "display_name": "func-invoice-processor",
       "entity_type": "managed_identity",
       "created_datetime": null,
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": false,
@@ -2357,7 +2357,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -2369,7 +2369,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "A managed identity is bound to an Azure resource and has no owners by design.",
           "items": []
         },
@@ -2385,7 +2385,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Managed identity credentials are handled by Azure and never listed.",
           "items": []
         },
@@ -2401,7 +2401,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": []
         },
@@ -2410,7 +2410,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -2419,7 +2419,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -2428,7 +2428,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2443,9 +2443,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -2455,7 +2455,7 @@
       "display_name": "id-aks-workload",
       "entity_type": "managed_identity",
       "created_datetime": null,
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": false,
@@ -2478,7 +2478,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -2490,7 +2490,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "A managed identity is bound to an Azure resource and has no owners by design.",
           "items": []
         },
@@ -2506,7 +2506,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Managed identity credentials are handled by Azure and never listed.",
           "items": []
         },
@@ -2515,7 +2515,7 @@
           "sources": [
             "GET ARM .../userAssignedIdentities/{name}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2535,7 +2535,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": []
         },
@@ -2544,7 +2544,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -2553,7 +2553,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -2562,7 +2562,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2577,9 +2577,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -2589,7 +2589,7 @@
       "display_name": "Acme Backup for SharePoint",
       "entity_type": "service_principal",
       "created_datetime": null,
-      "last_sign_in": "2026-12-16T07:55:18Z",
+      "last_sign_in": "2026-12-17T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": false,
@@ -2612,7 +2612,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -2624,7 +2624,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Published by another organization: its owners and app credentials live in that tenant.",
           "items": []
         },
@@ -2640,7 +2640,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Credentials on the publisher's app registration are not visible from this tenant.",
           "items": []
         },
@@ -2656,7 +2656,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": []
         },
@@ -2665,7 +2665,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -2674,7 +2674,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -2683,7 +2683,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -2692,9 +2692,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-16T07:55:18Z"
+          "last_sign_in": "2026-12-17T05:53:12Z"
         }
       }
     },
@@ -2704,7 +2704,7 @@
       "display_name": "Acme Cloud Backup",
       "entity_type": "service_principal",
       "created_datetime": null,
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": false,
@@ -2727,7 +2727,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -2739,7 +2739,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Published by another organization: its owners and app credentials live in that tenant.",
           "items": []
         },
@@ -2755,7 +2755,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Credentials on the publisher's app registration are not visible from this tenant.",
           "items": []
         },
@@ -2771,7 +2771,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -2789,7 +2789,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -2798,7 +2798,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -2807,7 +2807,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -2816,9 +2816,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -2827,8 +2827,8 @@
       "app_id": "721f86b6-720c-5b98-9376-f38c527dee54",
       "display_name": "ci-deploy-pipeline",
       "entity_type": "service_principal",
-      "created_datetime": "2024-07-05T10:55:18Z",
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "created_datetime": "2024-07-06T08:53:12Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "devops-lead@demo-corp.example"
@@ -2852,7 +2852,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -2865,7 +2865,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2891,15 +2891,15 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "d12787a1-899f-5adf-abe1-7d48511537f4",
               "kind": "client_secret",
               "display_name": "github-actions",
-              "start": "2025-11-17T10:55:18Z",
-              "end": "2027-11-17T10:55:18Z",
+              "start": "2025-11-18T08:53:12Z",
+              "end": "2027-11-18T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -2909,7 +2909,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2939,7 +2939,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": []
         },
@@ -2948,7 +2948,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -2957,7 +2957,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -2966,7 +2966,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -2986,9 +2986,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -2997,8 +2997,8 @@
       "app_id": "4bda9395-9b53-52ca-8633-32d74601e2f9",
       "display_name": "Identity Automation",
       "entity_type": "service_principal",
-      "created_datetime": "2025-01-21T10:55:18Z",
-      "last_sign_in": "2026-12-20T07:55:18Z",
+      "created_datetime": "2025-01-22T08:53:12Z",
+      "last_sign_in": "2026-12-21T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "iam-team@demo-corp.example"
@@ -3022,7 +3022,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -3035,7 +3035,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3061,31 +3061,31 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "e1ec685a-ba27-5f53-b7ab-6f1bfd1300e3",
               "kind": "client_secret",
               "display_name": "runner-a",
-              "start": "2026-09-13T10:55:18Z",
-              "end": "2027-09-13T10:55:18Z",
+              "start": "2026-09-14T08:53:12Z",
+              "end": "2027-09-14T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "77bcbd70-5028-5caf-a97d-a59342edc937",
               "kind": "client_secret",
               "display_name": "runner-b",
-              "start": "2026-10-23T10:55:18Z",
-              "end": "2027-10-23T10:55:18Z",
+              "start": "2026-10-24T08:53:12Z",
+              "end": "2027-10-24T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "b66b95c9-c0ce-52b6-bb19-7c54b8348583",
               "kind": "client_secret",
               "display_name": "old-runner",
-              "start": "2026-02-05T10:55:18Z",
-              "end": "2027-02-05T10:55:18Z",
+              "start": "2026-02-06T08:53:12Z",
+              "end": "2027-02-06T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -3095,7 +3095,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3115,7 +3115,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -3137,7 +3137,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -3146,7 +3146,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": [
             {
@@ -3162,7 +3162,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3171,9 +3171,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-20T07:55:18Z"
+          "last_sign_in": "2026-12-21T05:53:12Z"
         }
       }
     },
@@ -3182,8 +3182,8 @@
       "app_id": "eb1e81d4-3c80-5f0b-bbf5-b20d1eebbd45",
       "display_name": "legacy-hr-sync",
       "entity_type": "service_principal",
-      "created_datetime": "2022-08-05T10:55:18Z",
-      "last_sign_in": "2026-04-26T07:55:18Z",
+      "created_datetime": "2022-08-06T08:53:12Z",
+      "last_sign_in": "2026-04-27T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": true,
@@ -3205,7 +3205,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -3218,7 +3218,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3235,31 +3235,31 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "f24e500e-4aa7-5b25-9393-f9707246da17",
               "kind": "client_secret",
               "display_name": "hr-2022",
-              "start": "2023-09-09T10:55:18Z",
-              "end": "2025-11-05T10:55:18Z",
+              "start": "2023-09-10T08:53:12Z",
+              "end": "2025-11-06T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "bc9cbb91-7eb6-5c93-bdaa-a8c0e3a78805",
               "kind": "client_secret",
               "display_name": "hr-2024",
-              "start": "2025-05-01T10:55:18Z",
-              "end": "2026-09-18T10:55:18Z",
+              "start": "2025-05-02T08:53:12Z",
+              "end": "2026-09-19T08:53:12Z",
               "held_on": "application"
             },
             {
               "key_id": "963474b3-2d0d-587c-9259-420036e153b1",
               "kind": "client_secret",
               "display_name": "hr-2025",
-              "start": "2026-02-25T10:55:18Z",
-              "end": "2028-02-25T10:55:18Z",
+              "start": "2026-02-26T08:53:12Z",
+              "end": "2028-02-26T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -3269,7 +3269,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3278,7 +3278,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -3296,7 +3296,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -3305,7 +3305,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": [
             {
@@ -3321,7 +3321,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3330,9 +3330,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-04-26T07:55:18Z"
+          "last_sign_in": "2026-04-27T05:53:12Z"
         }
       }
     },
@@ -3341,7 +3341,7 @@
       "app_id": "f82dda04-e8f5-5cea-91b4-5da750927a8c",
       "display_name": "marketing-analytics-poc",
       "entity_type": "service_principal",
-      "created_datetime": "2026-02-25T10:55:18Z",
+      "created_datetime": "2026-02-26T08:53:12Z",
       "last_sign_in": null,
       "is_enabled": true,
       "owners": [
@@ -3366,7 +3366,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -3379,7 +3379,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3405,15 +3405,15 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "bc38e086-30be-53cd-a622-463c5565243f",
               "kind": "client_secret",
               "display_name": "poc",
-              "start": "2026-07-07T10:55:18Z",
-              "end": "2027-01-03T10:55:18Z",
+              "start": "2026-07-08T08:53:12Z",
+              "end": "2027-01-04T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -3423,7 +3423,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3443,7 +3443,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": []
         },
@@ -3452,7 +3452,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -3461,7 +3461,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -3470,7 +3470,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3479,7 +3479,7 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "last_sign_in": null
         }
@@ -3491,7 +3491,7 @@
       "display_name": "Office 365 Exchange Online",
       "entity_type": "service_principal",
       "created_datetime": null,
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [],
       "is_orphaned": false,
@@ -3514,7 +3514,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -3526,7 +3526,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Published by another organization: its owners and app credentials live in that tenant.",
           "items": []
         },
@@ -3542,15 +3542,15 @@
           "sources": [
             "GET /v1.0/servicePrincipals"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Credentials on the publisher's app registration are not visible from this tenant.",
           "items": [
             {
               "key_id": "9f73ea88-83ff-5dac-8a48-4d53e2396408",
               "kind": "client_secret",
               "display_name": "sync",
-              "start": "2026-12-13T10:55:18Z",
-              "end": "2028-12-11T10:55:18Z",
+              "start": "2026-12-14T08:53:12Z",
+              "end": "2028-12-12T08:53:12Z",
               "held_on": "service_principal"
             }
           ]
@@ -3567,7 +3567,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": []
         },
@@ -3576,7 +3576,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -3585,7 +3585,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -3594,7 +3594,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3603,9 +3603,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -3614,8 +3614,8 @@
       "app_id": "e70a900c-9e74-58e9-b109-aa2e3b029cf1",
       "display_name": "payments-api",
       "entity_type": "service_principal",
-      "created_datetime": "2025-08-09T10:55:18Z",
-      "last_sign_in": "2026-12-22T07:55:18Z",
+      "created_datetime": "2025-08-10T08:53:12Z",
+      "last_sign_in": "2026-12-23T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "payments-team@demo-corp.example"
@@ -3639,7 +3639,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -3652,7 +3652,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3678,15 +3678,15 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "6d560095-1456-5db5-9b1b-069d8a3a6e64",
               "kind": "certificate",
               "display_name": "payments-2026",
-              "start": "2026-09-23T10:55:18Z",
-              "end": "2027-09-23T10:55:18Z",
+              "start": "2026-09-24T08:53:12Z",
+              "end": "2027-09-24T08:53:12Z",
               "held_on": "application"
             }
           ]
@@ -3696,7 +3696,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3716,7 +3716,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -3730,7 +3730,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": [
             {
@@ -3747,7 +3747,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": [
             {
@@ -3763,7 +3763,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3778,9 +3778,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-22T07:55:18Z"
+          "last_sign_in": "2026-12-23T05:53:12Z"
         }
       }
     },
@@ -3789,8 +3789,8 @@
       "app_id": "c012c9f8-1c39-59a4-bbe2-66cf10d0f4f0",
       "display_name": "sharepoint-migration-tool",
       "entity_type": "service_principal",
-      "created_datetime": "2025-10-28T10:55:18Z",
-      "last_sign_in": "2026-12-18T07:55:18Z",
+      "created_datetime": "2025-10-29T08:53:12Z",
+      "last_sign_in": "2026-12-19T05:53:12Z",
       "is_enabled": true,
       "owners": [
         "m365-admins@demo-corp.example"
@@ -3814,7 +3814,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "description": null,
           "notes": null,
@@ -3827,7 +3827,7 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
@@ -3853,15 +3853,15 @@
             "GET /v1.0/servicePrincipals",
             "GET /v1.0/applications"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": [
             {
               "key_id": "e1b7c172-abef-58b4-abf5-ace4be0381f2",
               "kind": "client_secret",
               "display_name": "added-via-graph",
-              "start": "2026-12-01T10:55:18Z",
-              "end": "2028-11-30T10:55:18Z",
+              "start": "2026-12-02T08:53:12Z",
+              "end": "2028-12-01T08:53:12Z",
               "held_on": "service_principal"
             }
           ]
@@ -3871,7 +3871,7 @@
           "sources": [
             "GET /v1.0/applications/{id}/federatedIdentityCredentials"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3880,7 +3880,7 @@
           "sources": [
             "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
           "items": [
             {
@@ -3894,7 +3894,7 @@
           "sources": [
             "GET /v1.0/oauth2PermissionGrants"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Consents in this tenant. A delegated permission acts as the signed-in user, within that user's own access, which this scan does not evaluate.",
           "items": []
         },
@@ -3903,7 +3903,7 @@
           "sources": [
             "GET /v1.0/roleManagement/directory/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": "Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
           "items": []
         },
@@ -3912,7 +3912,7 @@
           "sources": [
             "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
           "items": []
         },
@@ -3921,9 +3921,9 @@
           "sources": [
             "GET /beta/reports/servicePrincipalSignInActivities"
           ],
-          "read_at": "2026-12-22T10:55:18Z",
+          "read_at": "2026-12-23T08:53:12Z",
           "note": null,
-          "last_sign_in": "2026-12-18T07:55:18Z"
+          "last_sign_in": "2026-12-19T05:53:12Z"
         }
       }
     }
@@ -3988,7 +3988,7 @@
       "title": "AI client keeps access to users' data while they are offline",
       "description": "AI client 'Nimbus AI Assistant' holds offline_access with Azure Resource Manager user_impersonation, Files.Read.All, Mail.Read, Mail.Send, consented by 3 users for themselves. It can keep renewing its tokens and act for those users while they are not signed in.",
       "attack_path_context": "A refresh token keeps the access alive until someone revokes it. Whoever holds it, an attacker who stole it from the agent's runtime or a compromised vendor, reaches each user's data without the user. The app is published by another organization. Among the consenting users is 1 administrator: it-admin@demo-corp.example (Global Administrator). For them the agent acts with administrator rights.",
-      "remediation_cli": "az rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/86951a8c-4d44-5ddb-bd87-03f751f4fda5  # user 0569cb31-deec-51d1-b5b5-90971605d9c5\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/ef8cf9d3-6050-5b66-9bb0-2b43bbf2a738  # user bba189d5-ae08-571c-a416-e3fef399c1d1\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/4b8200bc-8bb5-5b29-83f1-917a26511151  # user ffc54e18-7957-5123-9ccf-db8e0d10e611\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/a3a3b519-04ca-53c7-80bc-6d115a744be2  # user ffc54e18-7957-5123-9ccf-db8e0d10e611\n# Access tokens already issued stay valid until they expire (usually within 90 minutes).\n# To stop every sign-in of this app in the tenant at once instead:\n# az ad sp update --id a27e15a6-b2ad-5140-851d-e936d2ac0f3d --set accountEnabled=false\n# Then require admin approval for new consents (Entra admin center > Enterprise apps > Consent and permissions).",
+      "remediation_cli": "az rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/86951a8c-4d44-5ddb-bd87-03f751f4fda5  # user 0569cb31-deec-51d1-b5b5-90971605d9c5\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/ef8cf9d3-6050-5b66-9bb0-2b43bbf2a738  # user bba189d5-ae08-571c-a416-e3fef399c1d1\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/4b8200bc-8bb5-5b29-83f1-917a26511151  # user ffc54e18-7957-5123-9ccf-db8e0d10e611\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/a3a3b519-04ca-53c7-80bc-6d115a744be2  # user ffc54e18-7957-5123-9ccf-db8e0d10e611\n# Access tokens already issued stay valid until they expire, usually within 90 minutes.\n# To stop every sign-in of this app in the tenant at once instead:\n# az ad sp update --id a27e15a6-b2ad-5140-851d-e936d2ac0f3d --set accountEnabled=false\n# Then require admin approval for new consents: Entra admin center, Enterprise apps, Consent and permissions.",
       "evidence": {
         "all_users": false,
         "user_count": 3,
@@ -4065,7 +4065,7 @@
             "proofs": [
               {
                 "source": "GET /v1.0/applications/{id}/federatedIdentityCredentials",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "federated credential github-prs: subject repo:demo-corp/infra:pull_request"
               }
             ],
@@ -4081,12 +4081,12 @@
             "proofs": [
               {
                 "source": "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "Contributor on /subscriptions/00000000-0000-4000-8000-0000000000a1 (assignment /subscriptions/00000000-0000-4000-8000-0000000000a1/providers/Microsoft.Authorization/roleAssignments/affb713d-bc71-563e-9fe5-db669f591de4)"
               },
               {
                 "source": "GET /v1.0/servicePrincipals",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "managed identity of /subscriptions/00000000-0000-4000-8000-0000000000a1/resourceGroups/rg-finance/providers/Microsoft.Web/sites/func-invoice-processor"
               }
             ],
@@ -4105,7 +4105,7 @@
             "proofs": [
               {
                 "source": "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "Owner on /subscriptions/00000000-0000-4000-8000-0000000000a1 (assignment /subscriptions/00000000-0000-4000-8000-0000000000a1/providers/Microsoft.Authorization/roleAssignments/c68c5f90-9f24-51b9-8f0d-11a38ff3ebda)"
               }
             ]
@@ -4235,7 +4235,7 @@
       "title": "Credentials added to a Microsoft first-party service principal",
       "description": "Service principal 'Office 365 Exchange Online' has 1 credential(s) set on the service principal object itself. These do not appear under 'Certificates & secrets' in the portal and are a well-known persistence technique (Solorigate / Midnight Blizzard).",
       "attack_path_context": "An attacker with Application.ReadWrite.All or Application Administrator can silently add a secret here and authenticate as this identity indefinitely. Whoever holds it inherits every permission granted to the identity.",
-      "remediation_cli": "# Check who added them (Entra audit log: 'Add service principal credentials'), then delete what nobody recognises:\n# az ad sp credential delete --id 3b810ed1-c2f1-57fa-9420-3060d44ce500 --key-id 9f73ea88-83ff-5dac-8a48-4d53e2396408",
+      "remediation_cli": "# Check who added them in the Entra audit log, activity Add service principal credentials, then delete what nobody recognises:\n# az ad sp credential delete --id 3b810ed1-c2f1-57fa-9420-3060d44ce500 --key-id 9f73ea88-83ff-5dac-8a48-4d53e2396408",
       "evidence": {
         "microsoft_first_party": true,
         "credentials": [
@@ -4243,8 +4243,8 @@
             "kind": "client_secret",
             "key_id": "9f73ea88-83ff-5dac-8a48-4d53e2396408",
             "display_name": "sync",
-            "created": "2026-12-13T10:55:18Z",
-            "expires_on": "2028-12-11T10:55:18Z"
+            "created": "2026-12-14T08:53:12Z",
+            "expires_on": "2028-12-12T08:53:12Z"
           }
         ]
       },
@@ -4262,7 +4262,7 @@
       "title": "GitHub Actions can sign in as this identity from 1 loosely bound trust(s)",
       "description": "'ci-deploy-pipeline' trusts GitHub Actions tokens with: repo:demo-corp/infra:pull_request: any pull request of the repository gets the token, from any branch a contributor pushes.",
       "attack_path_context": "Workload identity federation removes the secret, not the trust: a GitHub token whose subject matches signs in as this identity, with no secret to steal. Whoever can open that pull request, push to that branch or run in that environment gets the identity. Whoever holds it inherits Azure Contributor on subscription, User Access Administrator on resource group — a direct privilege-escalation path.",
-      "remediation_cli": "# Narrow each trust; change the workflow's environment or branch first, then the credential:\n# az ad app federated-credential update --id 721f86b6-720c-5b98-9376-f38c527dee54 --federated-credential-id 875c8926-0752-5617-9b15-275f0ea7e930 --parameters '{\"subject\":\"repo:<ORG>/<REPO>:environment:production\"}'\n# In GitHub: require reviewers and protected branches on that environment.",
+      "remediation_cli": "# Narrow each trust: change the environment or branch of the workflow first, then the credential:\n# az ad app federated-credential update --id 721f86b6-720c-5b98-9376-f38c527dee54 --federated-credential-id 875c8926-0752-5617-9b15-275f0ea7e930 --parameters '{\"subject\":\"repo:<ORG>/<REPO>:environment:production\"}'\n# In GitHub: require reviewers and protected branches on that environment.",
       "evidence": {
         "credentials": [
           {
@@ -4397,7 +4397,7 @@
       "title": "AI client can read users' data and send it out on their behalf",
       "description": "AI client 'Nimbus AI Assistant' holds delegated permissions that combine reading data (Files.Read.All, Mail.Read) with an egress channel (Mail.Send), consented by 3 users for themselves.",
       "attack_path_context": "Indirect prompt injection: a mail or document with hidden instructions reaches the agent while it acts for a user; it reads that user's data via Files.Read.All and sends it out via Mail.Send. Each consenting user is one such path, limited to what that user can access. The app is published by another organization, so the data also passes through a third party. Among the consenting users is 1 administrator: it-admin@demo-corp.example (Global Administrator). For them the agent acts with administrator rights.",
-      "remediation_cli": "az rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/86951a8c-4d44-5ddb-bd87-03f751f4fda5  # user 0569cb31-deec-51d1-b5b5-90971605d9c5\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/ef8cf9d3-6050-5b66-9bb0-2b43bbf2a738  # user bba189d5-ae08-571c-a416-e3fef399c1d1\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/4b8200bc-8bb5-5b29-83f1-917a26511151  # user ffc54e18-7957-5123-9ccf-db8e0d10e611\n# Access tokens already issued stay valid until they expire (usually within 90 minutes).\n# To stop every sign-in of this app in the tenant at once instead:\n# az ad sp update --id a27e15a6-b2ad-5140-851d-e936d2ac0f3d --set accountEnabled=false",
+      "remediation_cli": "az rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/86951a8c-4d44-5ddb-bd87-03f751f4fda5  # user 0569cb31-deec-51d1-b5b5-90971605d9c5\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/ef8cf9d3-6050-5b66-9bb0-2b43bbf2a738  # user bba189d5-ae08-571c-a416-e3fef399c1d1\naz rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/4b8200bc-8bb5-5b29-83f1-917a26511151  # user ffc54e18-7957-5123-9ccf-db8e0d10e611\n# Access tokens already issued stay valid until they expire, usually within 90 minutes.\n# To stop every sign-in of this app in the tenant at once instead:\n# az ad sp update --id a27e15a6-b2ad-5140-851d-e936d2ac0f3d --set accountEnabled=false",
       "evidence": {
         "all_users": false,
         "user_count": 3,
@@ -4446,7 +4446,7 @@
       "title": "AI client keeps access to users' data while they are offline",
       "description": "AI client 'Helpdesk Assistant' holds offline_access with Sites.Read.All, consented by an administrator for every user of the tenant. It can keep renewing its tokens and act for those users while they are not signed in.",
       "attack_path_context": "A refresh token keeps the access alive until someone revokes it. Whoever holds it, an attacker who stole it from the agent's runtime or a compromised vendor, reaches each user's data without the user.",
-      "remediation_cli": "az rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/2ac88595-6630-51cd-b61b-333da9417bfe  # all users\n# Access tokens already issued stay valid until they expire (usually within 90 minutes).\n# To stop every sign-in of this app in the tenant at once instead:\n# az ad sp update --id 34b0ade0-3c17-550a-9299-6d91f5026cbc --set accountEnabled=false\n# Then require admin approval for new consents (Entra admin center > Enterprise apps > Consent and permissions).",
+      "remediation_cli": "az rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/2ac88595-6630-51cd-b61b-333da9417bfe  # all users\n# Access tokens already issued stay valid until they expire, usually within 90 minutes.\n# To stop every sign-in of this app in the tenant at once instead:\n# az ad sp update --id 34b0ade0-3c17-550a-9299-6d91f5026cbc --set accountEnabled=false\n# Then require admin approval for new consents: Entra admin center, Enterprise apps, Consent and permissions.",
       "evidence": {
         "all_users": true,
         "user_count": 0,
@@ -4504,7 +4504,7 @@
             "proofs": [
               {
                 "source": "GET /v1.0/applications/{id}/federatedIdentityCredentials",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "federated credential github-prs: subject repo:demo-corp/infra:pull_request"
               }
             ],
@@ -4520,12 +4520,12 @@
             "proofs": [
               {
                 "source": "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "Contributor on /subscriptions/00000000-0000-4000-8000-0000000000a1 (assignment /subscriptions/00000000-0000-4000-8000-0000000000a1/providers/Microsoft.Authorization/roleAssignments/affb713d-bc71-563e-9fe5-db669f591de4)"
               },
               {
                 "source": "GET /v1.0/servicePrincipals",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "managed identity of /subscriptions/00000000-0000-4000-8000-0000000000a1/resourceGroups/rg-ai/providers/Microsoft.ManagedIdentity/userAssignedIdentities/id-foundry-research-agent"
               }
             ],
@@ -4544,7 +4544,7 @@
             "proofs": [
               {
                 "source": "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo",
-                "read_at": "2026-12-22T10:55:18Z",
+                "read_at": "2026-12-23T08:53:12Z",
                 "item": "application permission Files.Read.All (assignment 09ee396e-51ce-50a9-9a4c-1e25fe35e36b)"
               }
             ]
@@ -4567,7 +4567,7 @@
       "attack_path_context": "Dormant identities with live credentials are prime targets: their activity is not baselined, so an attacker using a leaked secret blends in. Whoever holds it inherits Graph Directory.ReadWrite.All; directory role(s) User Administrator — a direct privilege-escalation path.",
       "remediation_cli": "# 1. Disable the identity. This is reversible: set accountEnabled=true to undo it.\naz ad sp update --id 59cf3713-48f3-5dce-8d5e-97c546a0e41f --set accountEnabled=false\n# 2. After an observation period with no impact, remove its credentials:\n# az ad app credential delete --id eb1e81d4-3c80-5f0b-bbf5-b20d1eebbd45 --key-id 963474b3-2d0d-587c-9259-420036e153b1",
       "evidence": {
-        "last_sign_in": "2026-04-26T07:55:18Z",
+        "last_sign_in": "2026-04-27T05:53:12Z",
         "days_inactive": 240,
         "threshold_days": 90,
         "active_credentials": 1,
@@ -4762,7 +4762,7 @@
       "title": "Third-party app with tenant-wide access: Sites.FullControl.All (Office 365 SharePoint Online), User.Read.All (Office 365 SharePoint Online)",
       "description": "'Acme Backup for SharePoint' is published by another organization (tenant 4c1e2a6b-0000-4000-8000-0000000acbe0, verified publisher Acme Backup Inc.) and holds 2 application permission(s) valid across this tenant, 1 of them able to write or send: Sites.FullControl.All (Office 365 SharePoint Online). Its credentials live in the publisher's tenant: they cannot be seen, rotated or revoked from here.",
       "attack_path_context": "If the vendor is breached, the attacker signs in as this app with credentials that never pass through this tenant, with no user, no MFA and no Conditional Access for users in the way. What this app can do: full control of every SharePoint site. The same vendor also publishes Acme Cloud Backup in this tenant.",
-      "remediation_cli": "# 1. Ask the vendor which of these permissions the service needs, and why.\n# 2. Revoke the rest. Revoking breaks the vendor's integration if it still uses them:\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/62ec0568-53a3-5c80-9144-33d16067c9ff/appRoleAssignments/c020c1a0-f33a-5e8d-a5b6-fad3b2bfccf0  # Sites.FullControl.All\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/62ec0568-53a3-5c80-9144-33d16067c9ff/appRoleAssignments/4cf0fc9a-6e29-5d90-b867-9a8782a7f4b4  # User.Read.All\n# 3. If the service is no longer used, disable it (reversible with accountEnabled=true):\n# az ad sp update --id 62ec0568-53a3-5c80-9144-33d16067c9ff --set accountEnabled=false",
+      "remediation_cli": "# 1. Ask the vendor which of these permissions the service needs, and why.\n# 2. Revoke the rest. Revoking breaks the integration of the vendor if it still uses them:\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/62ec0568-53a3-5c80-9144-33d16067c9ff/appRoleAssignments/c020c1a0-f33a-5e8d-a5b6-fad3b2bfccf0  # Sites.FullControl.All\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/62ec0568-53a3-5c80-9144-33d16067c9ff/appRoleAssignments/4cf0fc9a-6e29-5d90-b867-9a8782a7f4b4  # User.Read.All\n# 3. If the service is no longer used, disable it. This is reversible with accountEnabled=true:\n# az ad sp update --id 62ec0568-53a3-5c80-9144-33d16067c9ff --set accountEnabled=false",
       "evidence": {
         "vendor_tenant_id": "4c1e2a6b-0000-4000-8000-0000000acbe0",
         "verified_publisher": "Acme Backup Inc.",
@@ -4788,7 +4788,7 @@
           "Sites.FullControl.All (Office 365 SharePoint Online)"
         ],
         "account_enabled": true,
-        "last_sign_in": "2026-12-16T07:55:18Z",
+        "last_sign_in": "2026-12-17T05:53:12Z",
         "sign_in_read": true,
         "other_apps_from_vendor": [
           "Acme Cloud Backup"
@@ -4810,7 +4810,7 @@
       "title": "Third-party app with tenant-wide access: Files.Read.All (Microsoft Graph), Mail.ReadWrite (Microsoft Graph), full_access_as_app (Office 365 Exchange Online)",
       "description": "'Acme Cloud Backup' is published by another organization (tenant 4c1e2a6b-0000-4000-8000-0000000acbe0, verified publisher Acme Backup Inc.) and holds 3 application permission(s) valid across this tenant, 2 of them able to write or send: Mail.ReadWrite (Microsoft Graph), full_access_as_app (Office 365 Exchange Online). Its credentials live in the publisher's tenant: they cannot be seen, rotated or revoked from here.",
       "attack_path_context": "If the vendor is breached, the attacker signs in as this app with credentials that never pass through this tenant, with no user, no MFA and no Conditional Access for users in the way. What this app can do: read every OneDrive/SharePoint file; read and modify every mailbox; read, change and send mail in every mailbox through Exchange Web Services. The same vendor also publishes Acme Backup for SharePoint in this tenant.",
-      "remediation_cli": "# 1. Ask the vendor which of these permissions the service needs, and why.\n# 2. Revoke the rest. Revoking breaks the vendor's integration if it still uses them:\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/863a805b-6466-54ff-ba12-48e74763b3ed/appRoleAssignments/8a4c1438-4606-54ea-b6d9-2ca124a71664  # Files.Read.All\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/863a805b-6466-54ff-ba12-48e74763b3ed/appRoleAssignments/dfc0dbf5-9591-50c4-8469-c2fbc078d51d  # Mail.ReadWrite\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/863a805b-6466-54ff-ba12-48e74763b3ed/appRoleAssignments/ba419800-9972-5597-817a-d471602e40ea  # full_access_as_app\n# 3. If the service is no longer used, disable it (reversible with accountEnabled=true):\n# az ad sp update --id 863a805b-6466-54ff-ba12-48e74763b3ed --set accountEnabled=false",
+      "remediation_cli": "# 1. Ask the vendor which of these permissions the service needs, and why.\n# 2. Revoke the rest. Revoking breaks the integration of the vendor if it still uses them:\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/863a805b-6466-54ff-ba12-48e74763b3ed/appRoleAssignments/8a4c1438-4606-54ea-b6d9-2ca124a71664  # Files.Read.All\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/863a805b-6466-54ff-ba12-48e74763b3ed/appRoleAssignments/dfc0dbf5-9591-50c4-8469-c2fbc078d51d  # Mail.ReadWrite\n# az rest --method DELETE --url https://graph.microsoft.com/v1.0/servicePrincipals/863a805b-6466-54ff-ba12-48e74763b3ed/appRoleAssignments/ba419800-9972-5597-817a-d471602e40ea  # full_access_as_app\n# 3. If the service is no longer used, disable it. This is reversible with accountEnabled=true:\n# az ad sp update --id 863a805b-6466-54ff-ba12-48e74763b3ed --set accountEnabled=false",
       "evidence": {
         "vendor_tenant_id": "4c1e2a6b-0000-4000-8000-0000000acbe0",
         "verified_publisher": "Acme Backup Inc.",
@@ -4845,7 +4845,7 @@
           "full_access_as_app (Office 365 Exchange Online)"
         ],
         "account_enabled": true,
-        "last_sign_in": "2026-12-22T07:55:18Z",
+        "last_sign_in": "2026-12-23T05:53:12Z",
         "sign_in_read": true,
         "other_apps_from_vendor": [
           "Acme Backup for SharePoint"
@@ -4892,7 +4892,7 @@
       "title": "Contributor on 1 subscription-level scope(s)",
       "description": "'ci-deploy-pipeline' is Contributor at subscription or management-group scope. Pipelines rarely need more than a few resource groups.",
       "attack_path_context": "Contributor can deploy and modify any resource: run code on VMs and Automation accounts, read storage keys, and attach privileged managed identities to attacker-controlled resources.",
-      "remediation_cli": "# 1. Grant Contributor only where it is needed (repeat for each resource group):\naz role assignment create --assignee 721f86b6-720c-5b98-9376-f38c527dee54 --role Contributor --scope \"<RESOURCE_GROUP_SCOPE>\"\n# 2. Confirm the workload still runs, then remove the broad assignment:\n# az role assignment delete --ids /subscriptions/00000000-0000-4000-8000-0000000000a1/providers/Microsoft.Authorization/roleAssignments/affb713d-bc71-563e-9fe5-db669f591de4",
+      "remediation_cli": "# 1. Grant Contributor only where it is needed. Repeat for each resource group:\naz role assignment create --assignee 721f86b6-720c-5b98-9376-f38c527dee54 --role Contributor --scope \"<RESOURCE_GROUP_SCOPE>\"\n# 2. Confirm the workload still runs, then remove the broad assignment:\n# az role assignment delete --ids /subscriptions/00000000-0000-4000-8000-0000000000a1/providers/Microsoft.Authorization/roleAssignments/affb713d-bc71-563e-9fe5-db669f591de4",
       "evidence": {
         "assignments": [
           {
@@ -4917,7 +4917,7 @@
       "title": "Client secret valid for 730 days",
       "description": "'ci-deploy-pipeline' has 1 active client secret(s) with a lifetime above 365 days (longest: 730 days). Long-lived static secrets end up in config files, CI variables and chat history.",
       "attack_path_context": "A leaked long-lived secret stays valid for months without anyone noticing. Whoever holds it inherits Azure Contributor on subscription, User Access Administrator on resource group — a direct privilege-escalation path.",
-      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject (GitHub Actions example):\n# az ad app federated-credential create --id 721f86b6-720c-5b98-9376-f38c527dee54 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secret(s):\n# az ad app credential delete --id 721f86b6-720c-5b98-9376-f38c527dee54 --key-id d12787a1-899f-5adf-abe1-7d48511537f4",
+      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject, here for GitHub Actions:\n# az ad app federated-credential create --id 721f86b6-720c-5b98-9376-f38c527dee54 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secrets:\n# az ad app credential delete --id 721f86b6-720c-5b98-9376-f38c527dee54 --key-id d12787a1-899f-5adf-abe1-7d48511537f4",
       "evidence": {
         "max_lifetime_days": 730,
         "policy_max_days": 365,
@@ -4926,7 +4926,7 @@
             "key_id": "d12787a1-899f-5adf-abe1-7d48511537f4",
             "display_name": "github-actions",
             "lifetime_days": 730,
-            "expires_on": "2027-11-17T10:55:18Z"
+            "expires_on": "2027-11-18T08:53:12Z"
           }
         ]
       },
@@ -4944,7 +4944,7 @@
       "title": "Client secret valid for 730 days",
       "description": "'legacy-hr-sync' has 1 active client secret(s) with a lifetime above 365 days (longest: 730 days). Long-lived static secrets end up in config files, CI variables and chat history.",
       "attack_path_context": "A leaked long-lived secret stays valid for months without anyone noticing. Whoever holds it inherits Graph Directory.ReadWrite.All; directory role(s) User Administrator — a direct privilege-escalation path.",
-      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject (GitHub Actions example):\n# az ad app federated-credential create --id eb1e81d4-3c80-5f0b-bbf5-b20d1eebbd45 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secret(s):\n# az ad app credential delete --id eb1e81d4-3c80-5f0b-bbf5-b20d1eebbd45 --key-id 963474b3-2d0d-587c-9259-420036e153b1",
+      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject, here for GitHub Actions:\n# az ad app federated-credential create --id eb1e81d4-3c80-5f0b-bbf5-b20d1eebbd45 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secrets:\n# az ad app credential delete --id eb1e81d4-3c80-5f0b-bbf5-b20d1eebbd45 --key-id 963474b3-2d0d-587c-9259-420036e153b1",
       "evidence": {
         "max_lifetime_days": 730,
         "policy_max_days": 365,
@@ -4953,7 +4953,7 @@
             "key_id": "963474b3-2d0d-587c-9259-420036e153b1",
             "display_name": "hr-2025",
             "lifetime_days": 730,
-            "expires_on": "2028-02-25T10:55:18Z"
+            "expires_on": "2028-02-26T08:53:12Z"
           }
         ]
       },
@@ -4971,7 +4971,7 @@
       "title": "Credentials set directly on the service principal",
       "description": "Service principal 'sharepoint-migration-tool' has 1 credential(s) set on the service principal object itself. These do not appear under 'Certificates & secrets' in the portal and are a well-known persistence technique (Solorigate / Midnight Blizzard).",
       "attack_path_context": "An attacker with Application.ReadWrite.All or Application Administrator can silently add a secret here and authenticate as this identity indefinitely. Whoever holds it inherits every permission granted to the identity.",
-      "remediation_cli": "# Check who added them (Entra audit log: 'Add service principal credentials'), then delete what nobody recognises:\n# az ad sp credential delete --id ae72a780-e581-57fe-a706-734a96348248 --key-id e1b7c172-abef-58b4-abf5-ace4be0381f2",
+      "remediation_cli": "# Check who added them in the Entra audit log, activity Add service principal credentials, then delete what nobody recognises:\n# az ad sp credential delete --id ae72a780-e581-57fe-a706-734a96348248 --key-id e1b7c172-abef-58b4-abf5-ace4be0381f2",
       "evidence": {
         "microsoft_first_party": false,
         "credentials": [
@@ -4979,8 +4979,8 @@
             "kind": "client_secret",
             "key_id": "e1b7c172-abef-58b4-abf5-ace4be0381f2",
             "display_name": "added-via-graph",
-            "created": "2026-12-01T10:55:18Z",
-            "expires_on": "2028-11-30T10:55:18Z"
+            "created": "2026-12-02T08:53:12Z",
+            "expires_on": "2028-12-01T08:53:12Z"
           }
         ]
       },
@@ -4998,7 +4998,7 @@
       "title": "GitHub Actions can sign in as this identity from 1 loosely bound trust(s)",
       "description": "'Identity Automation' trusts GitHub Actions tokens with: repo:demo-corp/iam-automation:environment:production: environment 'production': as safe as its deployment protection rules, which live in GitHub and are not read.",
       "attack_path_context": "Workload identity federation removes the secret, not the trust: a GitHub token whose subject matches signs in as this identity, with no secret to steal. Whoever can open that pull request, push to that branch or run in that environment gets the identity. Whoever holds it inherits Graph AppRoleAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory; directory role(s) Privileged Role Administrator — a direct privilege-escalation path.",
-      "remediation_cli": "# Narrow each trust; change the workflow's environment or branch first, then the credential:\n# az ad app federated-credential update --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --federated-credential-id 357f1d3f-150a-578d-a8fc-12499b67b1e0 --parameters '{\"subject\":\"repo:<ORG>/<REPO>:environment:production\"}'\n# In GitHub: require reviewers and protected branches on that environment.",
+      "remediation_cli": "# Narrow each trust: change the environment or branch of the workflow first, then the credential:\n# az ad app federated-credential update --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --federated-credential-id 357f1d3f-150a-578d-a8fc-12499b67b1e0 --parameters '{\"subject\":\"repo:<ORG>/<REPO>:environment:production\"}'\n# In GitHub: require reviewers and protected branches on that environment.",
       "evidence": {
         "credentials": [
           {
@@ -5024,7 +5024,7 @@
       "title": "GitHub Actions can sign in as this identity from 1 loosely bound trust(s)",
       "description": "'marketing-analytics-poc' trusts GitHub Actions tokens with: (flexible): flexible credential: Graph v1.0 and the stable Azure Resource Manager API do not return its matching expression, so the repositories and branches it admits are unknown.",
       "attack_path_context": "Workload identity federation removes the secret, not the trust: a GitHub token whose subject matches signs in as this identity, with no secret to steal. Whoever can open that pull request, push to that branch or run in that environment gets the identity. Whoever holds it inherits every permission granted to the identity.",
-      "remediation_cli": "# Narrow each trust; change the workflow's environment or branch first, then the credential:\n# 'github-any-branch' is flexible: create a bound credential, move the workflow to it, then delete the old one\n# az ad app federated-credential create --id f82dda04-e8f5-5cea-91b4-5da750927a8c --parameters '{\"name\":\"github-any-branch-bound\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:environment:production\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# az ad app federated-credential delete --id f82dda04-e8f5-5cea-91b4-5da750927a8c --federated-credential-id 15efa86c-a2e3-54e9-98b1-af36e03175de\n# In GitHub: require reviewers and protected branches on that environment.",
+      "remediation_cli": "# Narrow each trust: change the environment or branch of the workflow first, then the credential:\n# 'github-any-branch' is flexible: create a bound credential, move the workflow to it, then delete the old one\n# az ad app federated-credential create --id f82dda04-e8f5-5cea-91b4-5da750927a8c --parameters '{\"name\":\"github-any-branch-bound\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:environment:production\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# az ad app federated-credential delete --id f82dda04-e8f5-5cea-91b4-5da750927a8c --federated-credential-id 15efa86c-a2e3-54e9-98b1-af36e03175de\n# In GitHub: require reviewers and protected branches on that environment.",
       "evidence": {
         "credentials": [
           {
@@ -5050,7 +5050,7 @@
       "title": "OpenAI account accepts static API keys from the internet",
       "description": "'oai-finance-copilot' has local authentication enabled: two account keys accept requests with no identity behind them, no owner and no expiry. Public network access is open, so a copied key works from anywhere. 3 non-human identities can read the keys.",
       "attack_path_context": "LLMjacking: keys copied into environment variables, pipelines or tools leak, and the attacker runs models on this account's quota and bill. A key cannot be traced to who used it, and every copy keeps working until the key is regenerated. Identities that can list the keys, and so mint that access: Finance Copilot Agent, ci-deploy-pipeline, func-invoice-processor.",
-      "remediation_cli": "# 1. Give each workload a managed identity with Cognitive Services OpenAI User, and switch it to Entra ID tokens.\n# 2. Then turn the keys off (propagation can take up to several hours):\n# az resource update --ids /subscriptions/00000000-0000-4000-8000-0000000000a1/resourceGroups/rg-finance/providers/Microsoft.CognitiveServices/accounts/oai-finance-copilot --set properties.disableLocalAuth=true\n# Enforce it everywhere with the Azure Policy 'Azure AI Services resources should have key access disabled'.",
+      "remediation_cli": "# 1. Give each workload a managed identity with Cognitive Services OpenAI User, and switch it to Entra ID tokens.\n# 2. Then turn the keys off. Propagation can take up to several hours:\n# az resource update --ids /subscriptions/00000000-0000-4000-8000-0000000000a1/resourceGroups/rg-finance/providers/Microsoft.CognitiveServices/accounts/oai-finance-copilot --set properties.disableLocalAuth=true\n# Enforce it everywhere with the Azure Policy 'Azure AI Services resources should have key access disabled'.",
       "evidence": {
         "kind": "OpenAI",
         "endpoint": "https://oai-finance-copilot.openai.azure.com/",
@@ -5093,12 +5093,12 @@
       "title": "AI agent authenticates with a static client secret",
       "description": "AI agent 'Finance Copilot Agent' uses 1 client secret(s) instead of a managed identity or workload identity federation.",
       "attack_path_context": "Agent runtimes expose their environment to tools and code interpreters; a secret in an env var or config file can be read back through the agent itself and replayed from anywhere.",
-      "remediation_cli": "# Best option on Azure: host the agent with a managed identity. Otherwise:\n# 1. Add a federated credential for the workload. Adapt issuer and subject (GitHub Actions example):\n# az ad app federated-credential create --id d5aea2f1-96ea-57c8-9073-7420aec22627 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secret(s):\n# az ad app credential delete --id d5aea2f1-96ea-57c8-9073-7420aec22627 --key-id 5436ed7a-ccad-568e-a6d4-7125229b20e6",
+      "remediation_cli": "# Best option on Azure: host the agent with a managed identity. Otherwise:\n# 1. Add a federated credential for the workload. Adapt issuer and subject, here for GitHub Actions:\n# az ad app federated-credential create --id d5aea2f1-96ea-57c8-9073-7420aec22627 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secrets:\n# az ad app credential delete --id d5aea2f1-96ea-57c8-9073-7420aec22627 --key-id 5436ed7a-ccad-568e-a6d4-7125229b20e6",
       "evidence": {
         "client_secrets": [
           {
             "key_id": "5436ed7a-ccad-568e-a6d4-7125229b20e6",
-            "expires_on": "2028-06-04T10:55:18Z"
+            "expires_on": "2028-06-05T08:53:12Z"
           }
         ]
       },
@@ -5119,7 +5119,7 @@
       "attack_path_context": "Unused identities with credentials and permissions are free attack surface: first use by an attacker raises no anomaly because there is no history. Whoever holds it inherits every permission granted to the identity.",
       "remediation_cli": "# 1. Disable the identity. This is reversible: set accountEnabled=true to undo it.\naz ad sp update --id eaa48941-65f2-5b21-870c-3437fe8dd9c5 --set accountEnabled=false\n# 2. After an observation period with no impact, remove its credentials:\n# az ad app credential delete --id f82dda04-e8f5-5cea-91b4-5da750927a8c --key-id bc38e086-30be-53cd-a622-463c5565243f",
       "evidence": {
-        "created": "2026-02-25T10:55:18Z",
+        "created": "2026-02-26T08:53:12Z",
         "age_days": 300,
         "threshold_days": 90,
         "active_credentials": 1,
@@ -5139,7 +5139,7 @@
       "title": "Client secret valid for 730 days",
       "description": "'Finance Copilot Agent' has 1 active client secret(s) with a lifetime above 365 days (longest: 730 days). Long-lived static secrets end up in config files, CI variables and chat history.",
       "attack_path_context": "A leaked long-lived secret stays valid for months without anyone noticing. Whoever holds it inherits every permission granted to the identity.",
-      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject (GitHub Actions example):\n# az ad app federated-credential create --id d5aea2f1-96ea-57c8-9073-7420aec22627 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secret(s):\n# az ad app credential delete --id d5aea2f1-96ea-57c8-9073-7420aec22627 --key-id 5436ed7a-ccad-568e-a6d4-7125229b20e6",
+      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject, here for GitHub Actions:\n# az ad app federated-credential create --id d5aea2f1-96ea-57c8-9073-7420aec22627 --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# 3. Only then delete the old secrets:\n# az ad app credential delete --id d5aea2f1-96ea-57c8-9073-7420aec22627 --key-id 5436ed7a-ccad-568e-a6d4-7125229b20e6",
       "evidence": {
         "max_lifetime_days": 730,
         "policy_max_days": 365,
@@ -5148,7 +5148,7 @@
             "key_id": "5436ed7a-ccad-568e-a6d4-7125229b20e6",
             "display_name": "prod",
             "lifetime_days": 730,
-            "expires_on": "2028-06-04T10:55:18Z"
+            "expires_on": "2028-06-05T08:53:12Z"
           }
         ]
       },
@@ -5166,7 +5166,7 @@
       "title": "3 active client secrets",
       "description": "'Identity Automation' has 3 simultaneously valid client secrets. Only one should exist outside a short rotation window; extra secrets are usually forgotten copies.",
       "attack_path_context": "Every additional valid secret is another place the identity can leak from, and an attacker-added secret blends in among legitimate ones. Whoever holds it inherits Graph AppRoleAssignment.ReadWrite.All, RoleManagement.ReadWrite.Directory; directory role(s) Privileged Role Administrator — a direct privilege-escalation path.",
-      "remediation_cli": "az ad app credential list --id 4bda9395-9b53-52ca-8633-32d74601e2f9 -o table\n# Find the secret in use (workload configuration, sign-in logs), then delete only the others:\n# az ad app credential delete --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --key-id e1ec685a-ba27-5f53-b7ab-6f1bfd1300e3\n# az ad app credential delete --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --key-id 77bcbd70-5028-5caf-a97d-a59342edc937\n# az ad app credential delete --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --key-id b66b95c9-c0ce-52b6-bb19-7c54b8348583",
+      "remediation_cli": "az ad app credential list --id 4bda9395-9b53-52ca-8633-32d74601e2f9 -o table\n# Find the secret in use in the workload configuration and the sign-in logs, then delete only the others:\n# az ad app credential delete --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --key-id e1ec685a-ba27-5f53-b7ab-6f1bfd1300e3\n# az ad app credential delete --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --key-id 77bcbd70-5028-5caf-a97d-a59342edc937\n# az ad app credential delete --id 4bda9395-9b53-52ca-8633-32d74601e2f9 --key-id b66b95c9-c0ce-52b6-bb19-7c54b8348583",
       "evidence": {
         "active_secret_count": 3,
         "key_ids": [
@@ -5189,7 +5189,7 @@
       "title": "GitHub Actions can sign in as this identity from 1 loosely bound trust(s)",
       "description": "'id-foundry-research-agent' trusts GitHub Actions tokens with: repo:demo-corp/research-agent:ref:refs/heads/dev: branch 'dev': anyone who can push to it gets the token unless it is protected.",
       "attack_path_context": "Workload identity federation removes the secret, not the trust: a GitHub token whose subject matches signs in as this identity, with no secret to steal. Whoever can open that pull request, push to that branch or run in that environment gets the identity. Whoever holds it inherits every permission granted to the identity.",
-      "remediation_cli": "# Narrow each trust; change the workflow's environment or branch first, then the credential:\n# az identity federated-credential update --name github-dev --identity-name id-foundry-research-agent --resource-group rg-ai --subject \"repo:<ORG>/<REPO>:environment:production\"\n# In GitHub: require reviewers and protected branches on that environment.",
+      "remediation_cli": "# Narrow each trust: change the environment or branch of the workflow first, then the credential:\n# az identity federated-credential update --name github-dev --identity-name id-foundry-research-agent --resource-group rg-ai --subject \"repo:<ORG>/<REPO>:environment:production\"\n# In GitHub: require reviewers and protected branches on that environment.",
       "evidence": {
         "credentials": [
           {
@@ -5215,7 +5215,7 @@
       "title": "AIServices account accepts static API keys",
       "description": "'ais-research' has local authentication enabled: two account keys accept requests with no identity behind them, no owner and no expiry. Network access is restricted, which limits where a key works. 2 non-human identities can read the keys.",
       "attack_path_context": "LLMjacking: keys copied into environment variables, pipelines or tools leak, and the attacker runs models on this account's quota and bill. A key cannot be traced to who used it, and every copy keeps working until the key is regenerated. Identities that can list the keys, and so mint that access: ci-deploy-pipeline, func-invoice-processor.",
-      "remediation_cli": "# 1. Give each workload a managed identity with Cognitive Services OpenAI User, and switch it to Entra ID tokens.\n# 2. Then turn the keys off (propagation can take up to several hours):\n# az resource update --ids /subscriptions/00000000-0000-4000-8000-0000000000a1/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/ais-research --set properties.disableLocalAuth=true\n# Enforce it everywhere with the Azure Policy 'Azure AI Services resources should have key access disabled'.",
+      "remediation_cli": "# 1. Give each workload a managed identity with Cognitive Services OpenAI User, and switch it to Entra ID tokens.\n# 2. Then turn the keys off. Propagation can take up to several hours:\n# az resource update --ids /subscriptions/00000000-0000-4000-8000-0000000000a1/resourceGroups/rg-ai/providers/Microsoft.CognitiveServices/accounts/ais-research --set properties.disableLocalAuth=true\n# Enforce it everywhere with the Azure Policy 'Azure AI Services resources should have key access disabled'.",
       "evidence": {
         "kind": "AIServices",
         "endpoint": "https://ais-research.cognitiveservices.azure.com/",
@@ -5259,14 +5259,14 @@
             "kind": "client_secret",
             "key_id": "f24e500e-4aa7-5b25-9393-f9707246da17",
             "display_name": "hr-2022",
-            "expired_on": "2025-11-05T10:55:18Z",
+            "expired_on": "2025-11-06T08:53:12Z",
             "days_expired": 412
           },
           {
             "kind": "client_secret",
             "key_id": "bc9cbb91-7eb6-5c93-bdaa-a8c0e3a78805",
             "display_name": "hr-2024",
-            "expired_on": "2026-09-18T10:55:18Z",
+            "expired_on": "2026-09-19T08:53:12Z",
             "days_expired": 95
           }
         ],
@@ -5286,13 +5286,13 @@
       "title": "All credentials expire within 11 days",
       "description": "Every valid credential of 'marketing-analytics-poc' expires within 30 days and no replacement exists yet. Unplanned expiry causes outages and rushed, insecure rotations.",
       "attack_path_context": "Emergency rotations are when secrets get pasted into tickets and chats, or issued with multi-year lifetimes 'to avoid this next time'.",
-      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject (GitHub Actions example):\n# az ad app federated-credential create --id f82dda04-e8f5-5cea-91b4-5da750927a8c --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# or, if a new secret is unavoidable, store it in Key Vault so it never reaches the terminal:\n# az keyvault secret set --vault-name \"<VAULT_NAME>\" --name rotated-f82dda04-e8f5-5cea-91b4-5da750927a8c -o none --value \"$(az ad app credential reset --id f82dda04-e8f5-5cea-91b4-5da750927a8c --append --display-name rotated --end-date 2027-06-20 --query password -o tsv)\"",
+      "remediation_cli": "# 1. Add a federated credential for the workload. Adapt issuer and subject, here for GitHub Actions:\n# az ad app federated-credential create --id f82dda04-e8f5-5cea-91b4-5da750927a8c --parameters '{\"name\":\"github-main\",\"issuer\":\"https://token.actions.githubusercontent.com\",\"subject\":\"repo:<ORG>/<REPO>:ref:refs/heads/main\",\"audiences\":[\"api://AzureADTokenExchange\"]}'\n# 2. Switch the workload to it and confirm it signs in.\n# or, if a new secret is unavoidable, store it in Key Vault so it never reaches the terminal:\n# az keyvault secret set --vault-name \"<VAULT_NAME>\" --name rotated-f82dda04-e8f5-5cea-91b4-5da750927a8c -o none --value \"<NEW_SECRET>\"\n# In place of NEW_SECRET write a command substitution, a dollar sign and round brackets, around: az ad app credential reset --id f82dda04-e8f5-5cea-91b4-5da750927a8c --append --display-name rotated --end-date 2027-06-21 --query password -o tsv",
       "evidence": {
         "days_until_expiry": 11,
         "credentials": [
           {
             "key_id": "bc38e086-30be-53cd-a622-463c5565243f",
-            "expires_on": "2027-01-03T10:55:18Z"
+            "expires_on": "2027-01-04T08:53:12Z"
           }
         ]
       },
