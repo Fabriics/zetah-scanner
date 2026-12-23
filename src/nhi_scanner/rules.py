@@ -10,12 +10,13 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Optional
 
-from .commands import safe_remediation
+from .commands import quiet, safe_remediation
 from .inventory import Inventory
 from .owasp import order as owasp_order
 from .vendors import is_third_party
@@ -391,7 +392,7 @@ _SAFE_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
 
 def _name(value: Optional[str], placeholder: str) -> str:
     """A tenant-chosen name goes into a command only if it is a plain Azure name; otherwise a placeholder."""
-    return value if value and _SAFE_NAME.match(value) else placeholder
+    return value if isinstance(value, str) and _SAFE_NAME.fullmatch(value) else placeholder
 
 
 _FEDERATED_EXAMPLE = json.dumps({
@@ -404,12 +405,12 @@ _FEDERATED_EXAMPLE = json.dumps({
 
 def _federation_steps(app_id: Optional[str], then_delete: list[str]) -> list[str]:
     steps = [
-        "# 1. Add a federated credential for the workload. Adapt issuer and subject (GitHub Actions example):",
+        "# 1. Add a federated credential for the workload. Adapt issuer and subject, here for GitHub Actions:",
         _hold(f"az ad app federated-credential create --id {app_id} --parameters '{_FEDERATED_EXAMPLE}'"),
         "# 2. Switch the workload to it and confirm it signs in.",
     ]
     if then_delete:
-        steps += ["# 3. Only then delete the old secret(s):", *map(_hold, then_delete)]
+        steps += ["# 3. Only then delete the old secrets:", *map(_hold, then_delete)]
     return steps
 
 
@@ -554,7 +555,7 @@ def multiple_active_secrets(ctx: RuleContext) -> list[SecurityFinding]:
             ),
             remediation_cli="\n".join([
                 f"az ad app credential list --id {entity.app_id} -o table",
-                "# Find the secret in use (workload configuration, sign-in logs), then delete only the others:",
+                "# Find the secret in use in the workload configuration and the sign-in logs, then delete only the others:",
                 *[_hold(_app_cred_delete(entity.app_id, c)) for c in secrets],
             ]),
             evidence={"active_secret_count": len(secrets), "key_ids": [c["key_id"] for c in secrets]},
@@ -630,7 +631,7 @@ def credentials_on_service_principal(ctx: RuleContext) -> list[SecurityFinding]:
                 "here and authenticate as this identity indefinitely. " + _blast_radius(ctx, entity.entity_id)
             ),
             remediation_cli="\n".join([
-                "# Check who added them (Entra audit log: 'Add service principal credentials'), then delete "
+                "# Check who added them in the Entra audit log, activity Add service principal credentials, then delete "
                 "what nobody recognises:",
                 *deletes,
             ]),
@@ -659,8 +660,12 @@ def secrets_expiring_soon(ctx: RuleContext) -> list[SecurityFinding]:
         rotation = [
             "# or, if a new secret is unavoidable, store it in Key Vault so it never reaches the terminal:",
             _hold(f"az keyvault secret set --vault-name \"<VAULT_NAME>\" --name rotated-{entity.app_id} -o none "
-                  f"--value \"$(az ad app credential reset --id {entity.app_id} --append --display-name rotated "
-                  f"--end-date {end_date} --query password -o tsv)\""),
+                  "--value \"<NEW_SECRET>\""),
+            # Not joined here, because zsh runs a command substitution even in a line that starts with "#". Prose, not a
+            # held command: enabled by itself it would print the secret.
+            "# In place of NEW_SECRET write a command substitution, a dollar sign and round brackets, around: "
+            f"az ad app credential reset --id {entity.app_id} --append --display-name rotated "
+            f"--end-date {end_date} --query password -o tsv",
         ] if any(c["kind"] == "client_secret" for c in soon) else [
             "# or upload the renewed certificate, keeping the current one until the workload has switched:",
             f"az ad app credential reset --id {entity.app_id} --append --cert \"@<NEW_CERTIFICATE_FILE>\"",
@@ -740,28 +745,39 @@ def _federation_targets(ctx: RuleContext) -> list[tuple[NHIEntity, list[dict[str
     return out
 
 
+_SAFE_AUDIENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._-]{0,599}")
+
+
+def _audiences(f: dict[str, Any]) -> list[str]:
+    """The audiences of a credential for a command, where they sit between quotes: one with any character that could
+    close them becomes a placeholder."""
+    return [a if isinstance(a, str) and _SAFE_AUDIENCE.fullmatch(a) else "<AUDIENCE>"
+            for a in f.get("audiences") or ["api://AzureADTokenExchange"]]
+
+
 def _federation_fix(app_id: Optional[str], f: dict[str, Any]) -> str:
     better = "repo:<ORG>/<REPO>:environment:production"
     if app_id and not f.get("subject"):
         # a flexible credential has no subject to change: replace it with one bound to a single subject
         params = json.dumps({"name": f"{_name(f.get('name'), 'github')}-bound", "issuer": GITHUB_ISSUER, "subject": better,
-                             "audiences": f.get("audiences") or ["api://AzureADTokenExchange"]}, separators=(",", ":"))
+                             "audiences": _audiences(f)}, separators=(",", ":"))
         return "\n".join([
             f"# '{_name(f.get('name'), 'this credential')}' is flexible: create a bound credential, move the workflow to it, "
             "then delete the old one",
             _hold(f"az ad app federated-credential create --id {app_id} --parameters '{params}'"),
-            _hold(f"az ad app federated-credential delete --id {app_id} --federated-credential-id {f.get('id')}"),
+            _hold(f"az ad app federated-credential delete --id {app_id} "
+                  f"--federated-credential-id {_name(f.get('id'), '"<CREDENTIAL_ID>"')}"),
         ])
     if app_id:
         params = json.dumps({"subject": better}, separators=(",", ":"))
-        return _hold(f"az ad app federated-credential update --id {app_id} --federated-credential-id {f.get('id')} "
-                     f"--parameters '{params}'")
+        return _hold(f"az ad app federated-credential update --id {app_id} "
+                     f"--federated-credential-id {_name(f.get('id'), '"<CREDENTIAL_ID>"')} --parameters '{params}'")
     parts = (f.get("identity_id") or "").split("/")
     lower = [p.lower() for p in parts]
     rg = parts[lower.index("resourcegroups") + 1] if "resourcegroups" in lower[:-1] else None
-    return _hold(f"az identity federated-credential update --name {_name(f.get('name'), '<CREDENTIAL_NAME>')} "
-                 f"--identity-name {_name(parts[-1], '<IDENTITY_NAME>')} "
-                 f"--resource-group {_name(rg, '<RESOURCE_GROUP>')} --subject \"{better}\"")
+    return _hold(f"az identity federated-credential update --name {_name(f.get('name'), '"<CREDENTIAL_NAME>"')} "
+                 f"--identity-name {_name(parts[-1], '"<IDENTITY_NAME>"')} "
+                 f"--resource-group {_name(rg, '"<RESOURCE_GROUP>"')} --subject \"{better}\"")
 
 
 @rule(
@@ -799,7 +815,7 @@ def loose_github_federation(ctx: RuleContext) -> list[SecurityFinding]:
                 "branch or run in that environment gets the identity. " + _blast_radius(ctx, sp_id)
             ),
             remediation_cli="\n".join(
-                ["# Narrow each trust; change the workflow's environment or branch first, then the credential:"]
+                ["# Narrow each trust: change the environment or branch of the workflow first, then the credential:"]
                 + [_federation_fix(app_id, f) for f, _, _ in risky]
                 + ["# In GitHub: require reviewers and protected branches on that environment."]
             ),
@@ -868,8 +884,8 @@ def ai_account_key_auth(ctx: RuleContext) -> list[SecurityFinding]:
             ),
             remediation_cli="\n".join([
                 "# 1. Give each workload a managed identity with Cognitive Services OpenAI User, and switch it to Entra ID tokens.",
-                "# 2. Then turn the keys off (propagation can take up to several hours):",
-                _hold(f"az resource update --ids {meta['resource_id']} --set properties.disableLocalAuth=true"),
+                "# 2. Then turn the keys off. Propagation can take up to several hours:",
+                _hold(f"az resource update --ids {shlex.quote(str(meta['resource_id']))} --set properties.disableLocalAuth=true"),
                 "# Enforce it everywhere with the Azure Policy 'Azure AI Services resources should have key access disabled'.",
             ]),
             evidence={"kind": meta.get("kind"), "endpoint": meta.get("endpoint"), "public_network_access": meta.get("public_network_access"),
@@ -1029,7 +1045,7 @@ def never_used_with_credentials(ctx: RuleContext) -> list[SecurityFinding]:
 def _revoke_app_roles(sp_id: str, assignments: list[dict[str, str]]) -> str:
     return "\n".join(
         f"az rest --method DELETE --url {GRAPH_API}/servicePrincipals/{sp_id}/appRoleAssignments/{a['assignment_id']}"
-        f"  # {a['permission']}"
+        f"  # {quiet(a['permission'])}"
         for a in assignments
     )
 
@@ -1131,7 +1147,7 @@ def privileged_directory_roles(ctx: RuleContext) -> list[SecurityFinding]:
             ),
             remediation_cli="\n".join(
                 f"az rest --method DELETE --url {GRAPH_API}/roleManagement/directory/roleAssignments/{r['assignment_id']}"
-                f"  # {r['role']}"
+                f"  # {quiet(r['role'])}"
                 for r in roles
             ),
             evidence={"roles": [{k: (v.value if isinstance(v, Severity) else v) for k, v in r.items()} for r in roles]},
@@ -1219,9 +1235,9 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
             ),
             remediation_cli="\n".join([
                 "# 1. Ask the vendor which of these permissions the service needs, and why.",
-                "# 2. Revoke the rest. Revoking breaks the vendor's integration if it still uses them:",
+                "# 2. Revoke the rest. Revoking breaks the integration of the vendor if it still uses them:",
                 *(_hold(line) for line in _revoke_app_roles(entity.entity_id, perms).splitlines()),
-                "# 3. If the service is no longer used, disable it (reversible with accountEnabled=true):",
+                "# 3. If the service is no longer used, disable it. This is reversible with accountEnabled=true:",
                 _hold(f"az ad sp update --id {entity.entity_id} --set accountEnabled=false"),
             ]),
             evidence={
@@ -1269,7 +1285,7 @@ def azure_access_control_roles(ctx: RuleContext) -> list[SecurityFinding]:
                 "identity Owner, read Key Vault secrets, run commands on VMs and pivot to every managed identity "
                 "in scope — lateral movement from one leaked secret to the whole Azure estate."
             ),
-            remediation_cli="\n".join(f"az role assignment delete --ids {a['id']}" for a in hits),
+            remediation_cli="\n".join(f"az role assignment delete --ids {shlex.quote(str(a['id']))}" for a in hits),
             evidence={"assignments": [{"role": a["roleName"], "scope": a["scope"], "level": a["level"],
                                        "assignment_id": a["id"]} for a in hits]},
         ))
@@ -1303,11 +1319,11 @@ def azure_broad_contributor(ctx: RuleContext) -> list[SecurityFinding]:
                 "storage keys, and attach privileged managed identities to attacker-controlled resources."
             ),
             remediation_cli="\n".join([
-                "# 1. Grant Contributor only where it is needed (repeat for each resource group):",
+                "# 1. Grant Contributor only where it is needed. Repeat for each resource group:",
                 f"az role assignment create --assignee {entity.app_id} --role Contributor "
                 "--scope \"<RESOURCE_GROUP_SCOPE>\"",
                 "# 2. Confirm the workload still runs, then remove the broad assignment:",
-                *[_hold(f"az role assignment delete --ids {a['id']}") for a in hits],
+                *[_hold(f"az role assignment delete --ids {shlex.quote(str(a['id']))}") for a in hits],
             ]),
             evidence={"assignments": [{"role": a["roleName"], "scope": a["scope"], "level": a["level"],
                                        "assignment_id": a["id"]} for a in hits]},
@@ -1608,16 +1624,16 @@ def _who(path: _ConsentPath) -> str:
 def _revoke_grants(entity: NHIEntity, grants: list[dict[str, Any]]) -> str:
     lines = [
         f"az rest --method DELETE --url {GRAPH_API}/oauth2PermissionGrants/{g['id']}"
-        + ("  # all users" if g.get("consentType") == "AllPrincipals" else f"  # user {g.get('principalId')}")
+        + ("  # all users" if g.get("consentType") == "AllPrincipals" else f"  # user {quiet(str(g.get('principalId')))}")
         for g in grants[:_LISTED]
     ]
     if len(grants) > _LISTED:
         lines.append(
             f"# ...and {len(grants) - _LISTED} more. List them: az rest --url "
-            f"\"{GRAPH_API}/oauth2PermissionGrants?\\$filter=clientId eq '{entity.entity_id}'\""
+            f"'{GRAPH_API}/oauth2PermissionGrants?$filter=clientId eq %27{entity.entity_id}%27'"
         )
     lines += [
-        "# Access tokens already issued stay valid until they expire (usually within 90 minutes).",
+        "# Access tokens already issued stay valid until they expire, usually within 90 minutes.",
         "# To stop every sign-in of this app in the tenant at once instead:",
         _hold(f"az ad sp update --id {entity.entity_id} --set accountEnabled=false"),
     ]
@@ -1712,8 +1728,8 @@ def agent_persistent_delegated_access(ctx: RuleContext) -> list[SecurityFinding]
             ),
             remediation_cli=(
                 _revoke_grants(entity, path.grants)
-                + "\n# Then require admin approval for new consents (Entra admin center > Enterprise apps > Consent "
-                  "and permissions)."
+                + "\n# Then require admin approval for new consents: Entra admin center, Enterprise apps, Consent "
+                  "and permissions."
             ),
             evidence=_consent_evidence(path, scopes=["offline_access", *scopes], external_app=external,
                                        orphaned=entity.is_orphaned, admin_consenters=admins),

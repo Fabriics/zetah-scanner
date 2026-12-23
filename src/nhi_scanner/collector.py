@@ -13,6 +13,7 @@ managed identity or an ``az login`` session.
 
 from __future__ import annotations
 
+import json
 import logging
 import random
 import re
@@ -148,6 +149,20 @@ class NoSubscription(CollectionError):
                          "has no Azure")
 
 
+_HALF_CHARACTER = re.compile("[\ud800-\udfff]")
+
+
+def _whole_text(body: Any) -> Any:
+    """``body`` with half emoji replaced: a name cut in the middle of one is valid JSON, but cannot be written as UTF-8,
+    and would stop the whole scan. Not "?": in an address it would end the host."""
+    text = json.dumps(body, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+        return body
+    except UnicodeEncodeError:
+        return json.loads(_HALF_CHARACTER.sub("\ufffd", text))
+
+
 class _Http:
     """Thin authenticated client with paging and back-off on 429/5xx and network errors."""
 
@@ -227,7 +242,7 @@ class _Http:
                 raise CollectionError(f"GET {url} -> {resp.status_code}: the response is not JSON") from exc
             if not isinstance(body, dict):
                 raise CollectionError(f"GET {url} -> {resp.status_code}: the response is not a JSON object")
-            return body
+            return _whole_text(body)
         raise CollectionError(f"GET {url} kept failing after retries: {failure}")
 
     def paged(self, url: str, params: Optional[dict[str, str]] = None) -> Iterator[dict[str, Any]]:

