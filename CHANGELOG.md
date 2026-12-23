@@ -10,15 +10,19 @@
 - An interactive zsh, the default shell of macOS, does not know comments by default: pasted there, a line that starts with
   "#" can still run what follows a `;` or sits in `$(...)`. In 0.3.0 the comments of an attack chain (`NHI-CHAIN-001`,
   `NHI-CHAIN-002`) quote names of the tenant, so the name of an app could start a command.
-- If you already pasted commands of these findings, read them again in the report: an audience or a name with quotes, `;` or
-  `$(` in it is the sign. If you find one, treat it as a command run on your computer with your Azure sign-in.
+- If you already pasted commands of these findings, read them again in the report. Look closely at any audience or name
+  with a character other than letters, digits, spaces and `. _ - / :`. Brackets, quotes, `;`, `&`, `|`, backticks and
+  `$` can all start a command in zsh. If part of it reads like a command, treat it as run on your computer with your
+  Azure sign-in.
 - In every version up to 0.3.0, the commented line of `NHI-SEC-005` that stores a new secret in Key Vault created that
   secret when pasted in zsh, and stored it nowhere. If you pasted it, open "Certificates & secrets" of the app the finding
   names, and delete the secret described as "rotated" that nobody uses.
-- `--from-json` let through commands that a scan never writes. In a payload edited by someone else, a runnable line could
-  make `az rest` send your Microsoft Graph token to another site. Now only the commands the rules write pass, with their
-  own options and requests to Graph, and commented commands are checked like the runnable ones, in the evidence of a chain
-  too. A payload saved by an older version may show `[blocked]` on a command that has changed since: scan again.
+- `--from-json` let through commands that a scan never writes: up to 0.2.0 any command, in 0.3.0 many `az` ones. In a
+  payload edited by someone else, a runnable line could give someone a role, load a local file, or make `az rest` send
+  your Microsoft Graph token to another site. If you ran commands from a payload you received, check for role
+  assignments and credentials you do not know. Now only the commands the rules write pass, with their own options and
+  requests to Graph, and commented commands are checked like the runnable ones, in the evidence of a chain too. A
+  payload saved by an older version may show `[blocked]` on a command that has changed since: scan again.
 - Every comment, blocked lines included, is now written so that zsh and bash do nothing with it even when they read it as
   words, also when a single line is copied from the PDF. For this a name in a comment can lose its quotes, brackets and
   accents, and letters of other alphabets become `?`; the text of the finding has it as it is. A name can no longer draw a
