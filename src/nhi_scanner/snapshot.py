@@ -72,6 +72,13 @@ SRC_SIGNIN_ACTIVITY = "GET /beta/reports/servicePrincipalSignInActivities"
 SRC_AZURE_RBAC = "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
 
 
+_MANAGEMENT_GROUP = re.compile(r"/providers/microsoft\.management/managementgroups/[^/]+/*", re.IGNORECASE)
+
+
+def on_management_group(scope: object) -> bool:
+    return bool(_MANAGEMENT_GROUP.fullmatch(str(scope or "")))
+
+
 def iso_utc(d: datetime) -> str:
     """ISO 8601 with a trailing "Z". The year is padded here: on Linux strftime writes year 1 as "1", which no reader
     takes for a date."""
@@ -154,7 +161,9 @@ class TenantSnapshot:
     signin_activity: Optional[dict[str, Optional[datetime]]]
     # Flattened ARM role assignments to service principals:
     # {"id", "principalId", "roleName", "scope", "condition"}: "condition" is None when the assignment has none, and
-    # missing in snapshots older than 21/12/2026. None when Azure was not scanned.
+    # missing in snapshots older than 21/12/2026. A role on a management group also has "listed_by", the ids of the
+    # subscriptions whose own list of assignments shows it: its scope does not say what is below. Without it, where the
+    # role reaches is not known. None when Azure was not scanned.
     azure_role_assignments: Optional[list[dict[str, Any]]]
     warnings: list[str] = field(default_factory=list)
     # SRC_* -> when that read finished. Sources missing here fall back to ``collected_at``.
