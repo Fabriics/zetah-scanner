@@ -136,25 +136,26 @@ NHI-AGENT-006 and NHI-AGENT-008 go up one level when a user who consented holds 
 tenant: for that user, the agent acts with administrator rights.
 
 An attack chain joins identities that no single rule sees together: a pull request that signs in as a pipeline, the
-pipeline's Contributor role over the resource of a managed identity that runs code, the managed identity that owns
-the subscription. The links are ownership of an app or service principal together with
-`Application.ReadWrite.OwnedBy`, and Owner, Contributor or User Access Administrator over the resource of a managed
-identity. Each step cites the read that proves it; the door is proven to exist, not to have been used. A step that
-rests on something the scan does not read (an agent's tools, the app instance lock, a condition on a role
-assignment, or an agent known only by its name) is marked as not proven, and the chain is reported as possible, one
-severity lower. Only chains across at least two identities are reported, up to three links by default
+pipeline's Contributor role over the resource of a managed identity that runs code, the managed identity that owns the
+subscription. The links are ownership of an app or service principal together with `Application.ReadWrite.OwnedBy`, and
+Owner, Contributor or User Access Administrator over the resource of a managed identity. Each step cites the read that
+proves it; the door is proven to exist, not to have been used. Except for deny assignments and resource locks, see
+below, a step that rests on something the scan does not read (an agent's tools, the app instance lock, a condition on a
+role assignment, or an agent known only by its name) is marked as not proven, and the chain is reported as possible,
+one severity lower. Only chains across at least two identities are reported, up to three links by default
 (`RuleConfig.chain_max_hops`). The finding names the first link, what removing it takes away, and holds the command
-(commented out): other links can join the same identities, so scan again after the change. Role Based Access
-Control Administrator as a link, roles at management-group scope and narrower Azure roles (Website Contributor,
-Virtual Machine Contributor) are not followed yet, and neither is the link from an Entra Agent ID blueprint to the
-agents its credentials act for: those chains are missed, never invented. When a read the chains rest on is missing
-or partial (Azure not scanned, a subscription refused or not visible to the scanner, Exchange permissions or Agent
-ID identities not read), the scan says which one in its collection warnings, because "no chain found" then does not
-mean "no chain". Azure lists only the subscriptions your account can access. When it lists none, the Azure rules are
-reported as skipped, never as passed; when it lists some, a missing one is noticed only if a managed identity of the
-tenant lives there, so give the scanner Reader on all of them. The rules are in
-`src/nhi_scanner/chains.py`, written as facts plus rules so that a new kind of door or link does not change the
-search.
+(commented out): other links can join the same identities, so scan again after the change. Role Based Access Control
+Administrator as a link and narrower Azure roles (Website Contributor, Virtual Machine Contributor) are not followed
+yet, and neither is the link from an Entra Agent ID blueprint to the agents its credentials act for: those chains are
+missed, never invented. A role on a management group is followed into the subscriptions whose own list of role
+assignments shows it. Deny assignments and resource locks are not read: either can stop a step that a role allows, and
+the scan does not mark that step as not proven, so check them before you rely on the chain. When a read the chains rest
+on is missing or partial (Azure not scanned, a subscription refused or not visible to the scanner, Exchange permissions
+or Agent ID identities not read), the scan says which one in its collection warnings, because "no chain found" then
+does not mean "no chain". Azure lists only the subscriptions your account can access. When it lists none, the Azure
+rules are reported as skipped, never as passed; when it lists some, a missing one is noticed only if a managed identity
+of the tenant lives there, so give the scanner Reader on all of them. The rules are in `src/nhi_scanner/chains.py`,
+written as facts plus rules so that a new kind of door or link does not change the search.
 
 In the PDF the chain is drawn step by step, with the read behind each step and the link to break.
 

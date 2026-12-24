@@ -600,7 +600,7 @@ _RES = f"{CHAIN_SUB}/resourceGroups/rg-1/providers/Microsoft.Web/sites/fn"
 @pytest.mark.parametrize("agent", [False, True])
 def test_chain_the_scope_index_and_the_steered_path_agree(scope, covers, agent):
     # Contributor on a scope reaches a managed identity only at a path boundary, in any case, with or without "/" at
-    # the end; a management group is not followed (missed, never invented). The secret door goes through the index,
+    # the end; a management group is followed only where a subscription listed the role. The secret door goes through the index,
     # the steered agent through its own comparison: both must say the same.
     snap = build_demo_snapshot(NOW)
     if agent:

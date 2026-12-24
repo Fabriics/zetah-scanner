@@ -47,6 +47,7 @@ from .snapshot import (
     SRC_SPONSORS,
     TenantSnapshot,
     parse_graph_datetime,
+    on_management_group,
 )
 
 GRAPH = "https://graph.microsoft.com"
@@ -793,6 +794,7 @@ def _collect_azure_rbac(
     """Role assignments of every readable subscription; one unreadable subscription only costs a warning and
     its id in ``refused``."""
     out: dict[str, dict[str, Any]] = {}
+    listed_by: dict[str, set[str]] = {}  # assignment on a management group -> subscriptions that list it
     unreadable = 0
     for sub in subs:
         base = f"/subscriptions/{_seg(sub.get('subscriptionId'))}/providers/Microsoft.Authorization"
@@ -813,7 +815,8 @@ def _collect_azure_rbac(
             if props.get("principalType") != "ServicePrincipal":
                 continue
             def_guid = props["roleDefinitionId"].rsplit("/", 1)[-1]
-            # assignments inherited from management groups show up in every subscription
+            # An assignment inherited from a management group shows up in every subscription below it: the lists it is
+            # in are the only thing this scan reads that says what the group contains.
             out[ra["id"]] = {
                 "id": ra["id"],
                 "principalId": props["principalId"],
@@ -822,6 +825,10 @@ def _collect_azure_rbac(
                 # None when the assignment has no condition; a condition can narrow which roles it may grant
                 "condition": props.get("condition"),
             }
+            if on_management_group(props["scope"]):
+                listed_by.setdefault(ra["id"], set()).add(str(sub["subscriptionId"]))
     if unreadable == len(subs):
         raise CollectionError("no subscription could be read")
+    for ra_id, listed in listed_by.items():
+        out[ra_id]["listed_by"] = sorted(listed)
     return list(out.values())

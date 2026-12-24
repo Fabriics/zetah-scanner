@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+- The attack chains (`NHI-CHAIN-001`, `NHI-CHAIN-002`) now follow Owner, Contributor and User Access Administrator held
+  on a management group. Before, a chain that passed only through such a role was not reported, and removing a nearer
+  role could make a chain disappear from the report while the way was still open: scan again if you closed one that
+  way. The scan uses the subscriptions whose own list of role assignments shows the role, with no new permission and no
+  new read. Between two chains that are otherwise equal (same door, same goal, same length, equally proven step by
+  step), the one that does not need a role on a management group is told first. Another chain through such a role can
+  take the place of the one reported before, when it is shorter, graver, better proven or starts from a more realistic
+  door, so a chain you had accepted can come back for review. The finding says when the suggested cut reaches every
+  subscription under a management group, or the whole tenant.
+- When an id is not in a form the report puts in a command, the finding now says so and points to the evidence of the
+  step. Before, it said that the id was not in the shape Microsoft gives it, which is not true of a management
+  group or resource group with parentheses in its name.
+- The README now says that the attack chains do not read deny assignments and resource locks.
+
 ## 0.3.1 (2026-12-23)
 
 **Security: do not paste the commands of reports made by earlier versions, also when reopened from JSON. Scan again.**

@@ -26,15 +26,16 @@ that proves it. A door is proven to exist, never to have been used. A step that 
 show is marked as not proven and says what would have to be true; a chain with such a step is reported as possible,
 one severity lower.
 
-Role assignments at management-group scope are not followed down to the subscriptions under them (the hierarchy
-is not read): chains through them are missed, never invented. The same holds for the blueprint of Entra Agent ID, whose
-credentials act for the agents created from it: that link is not followed yet. Those gaps hold for every scan; reads that were
-missing in this scan are named in each finding.
+A role on a management group is followed into the subscriptions whose own list of assignments shows it: the hierarchy
+itself is not read. The blueprint of Entra Agent ID, whose credentials act for the agents created from it, is not
+followed yet: those chains are missed, never invented. Deny assignments and resource locks are not read either: they
+can stop a step that a role allows, and the step is not marked as not proven for that. Those gaps hold for every scan;
+reads that were missing in this scan are named in each finding.
 
 Facts come from fields Microsoft sets: an app cannot make itself a managed identity, and a scope only covers a
 resource at a path boundary. The one exception is that an identity is an AI agent: when Microsoft does not say so
 (Entra Agent ID), it is inferred from names and tags its owners choose, and a door that rests on it is not proven.
-Tenant text never reaches a command line: commands are built from ids in the shape Microsoft gives them.
+Tenant text never reaches a command line: commands are built only from ids in a form this file accepts.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ from .models import EntityType, FindingCategory, NHIEntity, SecurityFinding, Sev
 from .snapshot import (
     EXCHANGE_ONLINE_APP_ID, SHAREPOINT_ONLINE_APP_ID, SRC_APPLICATIONS, SRC_AZURE_RBAC, SRC_DIRECTORY_ROLES,
     SRC_FEDERATED_APPS, SRC_FEDERATED_MI, SRC_GRAPH_PERMISSIONS, SRC_RESOURCE_PERMISSIONS, SRC_SERVICE_PRINCIPALS,
-    credential_metadata,
+    credential_metadata, on_management_group,
 )
 from . import rules as r
 
@@ -104,8 +105,8 @@ DATA_RESOURCE_PERMISSIONS: dict[str, frozenset[str]] = {
 # Azure scopes whose Owner or User Access Administrator holds a whole subscription or more.
 _TAKEOVER_LEVELS = {"root", "management_group", "subscription"}
 
-# Ids go into commands only in the shape Microsoft gives them (never starting with "-", which az would read as an
-# option); anything else leaves the step without a command.
+# Ids go into commands only in these forms (never starting with "-", which az would read as an option). They are narrower
+# than what Microsoft allows, such as parentheses in a name: anything else leaves the step without a command.
 _OBJECT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,63}")
 _ARM_ID = re.compile(r"/[A-Za-z0-9/._-]{1,1024}")
 
@@ -126,6 +127,25 @@ def _condition_unknown(ra: dict[str, Any], goal: bool = False) -> Optional[str]:
 
 def _scope_key(scope: object) -> str:
     return str(scope or "").lower().rstrip("/")
+
+
+def _covers(ctx: r.RuleContext, ra: dict[str, Any]) -> Optional[list[str]]:
+    """The scopes below which this assignment holds, in the form ``_scope_key`` gives. A role on a management group
+    holds in the subscriptions that listed it; None when the snapshot does not say which. Worked out once for each list
+    of subscriptions: a group can hold thousands of them, and every role on it has the same ones."""
+    if not on_management_group(ra["scope"]):
+        return [_scope_key(ra["scope"])]
+    listed = ra.get("listed_by")
+    if not isinstance(listed, list) or not listed or not all(isinstance(s, str) for s in listed):
+        return None
+    known, key = ctx.cache.setdefault("azure_covers", {}), tuple(listed)
+    if key not in known:
+        known[key] = _subscription_scopes(key)
+    return known[key]
+
+
+def _subscription_scopes(ids: tuple[str, ...]) -> Optional[list[str]]:
+    return sorted({_scope_key(f"/subscriptions/{s}") for s in ids}) if _ids_ok(*ids) else None
 
 
 def _scopes_above(resource_id: str) -> Iterator[str]:
@@ -352,7 +372,9 @@ def _azure(ctx: r.RuleContext, facts: _Facts) -> None:
     for x_id in sorted(facts.nodes):
         for ra in sorted(ctx.azure_roles.get(x_id, []), key=lambda a: str(a["id"])):
             if ra["roleName"] in AZURE_CONTROL_ROLES:
-                facts.control_at[_scope_key(ra["scope"])].append((x_id, ra))
+                holder = (x_id, ra)  # one for all its scopes: a management group can hold thousands
+                for scope in _covers(ctx, ra) or ():
+                    facts.control_at[scope].append(holder)
 
 
 def _azure_step(ctx: r.RuleContext, facts: _Facts, x_id: str, ra: dict[str, Any], y_id: str) -> Step:
@@ -362,17 +384,28 @@ def _azure_step(ctx: r.RuleContext, facts: _Facts, x_id: str, ra: dict[str, Any]
     route = ("add a federated credential to it, or attach it to a resource it creates, and get its tokens"
              if user_assigned else "run its own code on that resource and get its tokens")
     uaa = ra["roleName"] == "User Access Administrator"
+    proofs = [Proof(SRC_AZURE_RBAC, f"{ra['roleName']} on {ra['scope']} (assignment {ra['id']})"),
+              Proof(SRC_SERVICE_PRINCIPALS, f"managed identity of {resource}")]
+    where, loses = "", f"on {ra['scope']}"
+    if on_management_group(ra["scope"]):
+        n = len(_covers(ctx, ra) or ())
+        proofs.append(Proof(SRC_AZURE_RBAC, f"subscription {resource.split('/')[2]} is under this management group: its "
+                                            "own list of role assignments shows the role"))
+        where = ", from a management group above it"
+        loses += (f", so in every subscription under that management group ({n} subscription{'s' if n != 1 else ''} "
+                  "in this scan) where no other assignment gives it the same role")
+    elif not _scope_key(ra["scope"]):
+        loses += " (the root), so in every subscription of the tenant where no other assignment gives it the same role"
     return Step(
         "control", AZURE_CONTROL, x_id,
-        f"'{x.display_name}' holds {ra['roleName']} over the resource of the managed identity '{y.display_name}': "
+        f"'{x.display_name}' holds {ra['roleName']} over the resource of the managed identity '{y.display_name}'{where}: "
         f"it can {'grant itself Contributor, then ' if uaa else ''}{route}",
-        (Proof(SRC_AZURE_RBAC, f"{ra['roleName']} on {ra['scope']} (assignment {ra['id']})"),
-         Proof(SRC_SERVICE_PRINCIPALS, f"managed identity of {resource}")),
+        tuple(proofs),
         to_id=y_id, proven=not (uaa and _condition_unknown(ra)),
         assumption=_condition_unknown(ra) if uaa else None,
         fix=f"az role assignment delete --ids {ra['id']}" if _ARM_ID.fullmatch(str(ra["id"])) else None,
         fix_text=f"remove {ra['roleName']} of '{x.display_name}' on {ra['scope']}",
-        consequence=(f"'{x.display_name}' loses {ra['roleName']} on {ra['scope']}: if it deploys or manages resources "
+        consequence=(f"'{x.display_name}' loses {ra['roleName']} {loses}: if it deploys or manages resources "
                      f"there, give it the role only where it works, outside the resource of '{y.display_name}'"),
     )
 
@@ -449,40 +482,44 @@ def _azure_proven(ra: dict[str, Any]) -> bool:
 
 
 def _reaches(ctx: r.RuleContext, facts: _Facts, family: str, max_hops: int,
-             proven_only: bool = False) -> tuple[dict[str, int], dict[str, Step], dict[str, bool]]:
-    """reaches(X, goal, n): fewest links from each identity to the goal, the first of them, and whether the whole
-    way from there is proven. Level by level, so that among equally short ways a proven one is kept. With
+             proven_only: bool = False) -> tuple[dict[str, int], dict[str, Step], dict[str, bool], dict[str, int]]:
+    """reaches(X, goal, n): fewest links from each identity to the goal, the first of them, whether the whole way from
+    there is proven, and how many roles on a management group it needs. Level by level, so that among equally short ways a
+    proven one is kept, then the one that needs fewest such roles, then one whose first link, the one to cut, is not one:
+    such a role must not change the way a chain is told, and accepted, when the same chain stands without it. With
     proven_only, unproven goals and links are left out: a longer proven way is not hidden by a shorter possible one."""
     level = [y for y in sorted(facts.goals) if family in facts.goals[y]
              and (facts.goals[y][family].proven or not proven_only)]
     dist = {y: 0 for y in level}
     sure = {y: facts.goals[y][family].proven for y in level}
+    wide = {y: 0 for y in level}
     nxt: dict[str, Step] = {}
     n = 0
     while level and n < max_hops:
-        best: dict[str, tuple[tuple[bool, str, str, str], Any]] = {}
+        best: dict[str, tuple[tuple[bool, int, bool, str, str, str], Any]] = {}
         for y in level:
             # candidates not reached yet; a step is built only for the one that is kept
             for st in facts.owns_in.get(y, ()):
                 x = st.identity_id
                 if x in dist or (proven_only and not st.proven):
                     continue
-                key = (not (st.proven and sure[y]), OWNS, st.fix or st.text, y)
+                key = (not (st.proven and sure[y]), wide[y], False, OWNS, st.fix or st.text, y)
                 if x not in best or key < best[x][0]:
                     best[x] = (key, st)
             for x, ra in _azure_in(facts, y):
                 if x in dist or (proven_only and not _azure_proven(ra)):
                     continue
-                key = (not (_azure_proven(ra) and sure[y]), AZURE_CONTROL, str(ra["id"]), y)
+                group = on_management_group(ra["scope"])
+                key = (not (_azure_proven(ra) and sure[y]), wide[y] + group, group, AZURE_CONTROL, str(ra["id"]), y)
                 if x not in best or key < best[x][0]:
                     best[x] = (key, ra)
         n += 1
         for x in sorted(best):
-            (unsure, how, _, y), ref = best[x]
-            dist[x], sure[x] = n, not unsure
+            (unsure, groups, _, how, _, y), ref = best[x]
+            dist[x], sure[x], wide[x] = n, not unsure, groups
             nxt[x] = ref if how == OWNS else _azure_step(ctx, facts, x, ref, y)
         level = sorted(best)
-    return dist, nxt, sure
+    return dist, nxt, sure, wide
 
 
 @dataclass(frozen=True)
@@ -503,12 +540,17 @@ class Chain:
 def _steered_links(ctx: r.RuleContext, facts: _Facts, x: str) -> list[tuple[str, str, Any]]:
     """(target, how, role assignment or ownership link) a steered agent can use without anyone holding its token.
 
-    Only tuples: the step, with its text, is built for the one link a chain keeps.
+    Only tuples: the step, with its text, is built for the one link a chain keeps. One assignment for each target, the
+    one a chain would keep: with nested management groups the same target comes back from each of them.
     """
-    out: list[tuple[str, str, Any]] = []
-    for ra in sorted(ctx.azure_roles.get(x, []), key=lambda a: str(a["id"])):
+    roles: dict[str, Any] = {}
+    for ra in sorted(ctx.azure_roles.get(x, []), key=lambda a: (on_management_group(a["scope"]), str(a["id"]))):
         if ra["roleName"] in AZURE_CONTROL_ROLES:
-            out += [(y_id, AZURE_CONTROL, ra) for y_id in facts.under.get(_scope_key(ra["scope"]), ()) if y_id != x]
+            for scope in _covers(ctx, ra) or ():
+                for y_id in facts.under.get(scope, ()):
+                    roles.setdefault(y_id, ra)
+    roles.pop(x, None)
+    out: list[tuple[str, str, Any]] = [(y_id, AZURE_CONTROL, ra) for y_id, ra in roles.items()]
     if _graph_assignments(ctx, x, EGRESS_PERMISSIONS):
         out += [(st.to_id, OWNS, st) for st in facts.owns_out.get(x, []) if st.to_id != x]  # type: ignore[misc]
     return out
@@ -551,8 +593,8 @@ def find_chains(ctx: r.RuleContext) -> dict[str, dict[str, Chain]]:
     steered: dict[str, list[tuple[str, str, Any]]] = {}
     out: dict[str, dict[str, Chain]] = {}
     for family in GOALS:
-        dist, nxt, sure = _reaches(ctx, facts, family, max_hops)
-        p_dist, p_nxt, _ = _reaches(ctx, facts, family, max_hops, proven_only=True)
+        dist, nxt, sure, wide = _reaches(ctx, facts, family, max_hops)
+        p_dist, p_nxt, _, _ = _reaches(ctx, facts, family, max_hops, proven_only=True)
         for x, doors in facts.doors.items():
             found: list[Chain] = []
             for door in doors:
@@ -561,11 +603,15 @@ def find_chains(ctx: r.RuleContext) -> dict[str, dict[str, Chain]]:
                 if door.how == AGENT_INPUT:
                     if x not in steered:
                         steered[x] = _steered_links(ctx, facts, x)
-                    firsts = [(dist[y], not sure[y], y, how, str(ref["id"]) if how == AZURE_CONTROL else ref.fix or "", ref)
-                              for y, how, ref in steered[x] if dist.get(y, max_hops) <= max_hops - 1]
+                    firsts = []
+                    for y, how, ref in steered[x]:
+                        if dist.get(y, max_hops) <= max_hops - 1:
+                            group = how == AZURE_CONTROL and on_management_group(ref["scope"])
+                            firsts.append((dist[y], not sure[y], wide[y] + group, group, y, how,
+                                           str(ref["id"]) if how == AZURE_CONTROL else ref.fix or "", ref))
                     if not firsts:
                         continue
-                    _, _, y, how, _, ref = min(firsts, key=lambda t: t[:5])
+                    _, _, _, _, y, how, _, ref = min(firsts, key=lambda t: t[:7])
                     path = [_steered_step(ctx, facts, x, y, how, ref)]
                     found.append(_walk(facts, family, door, path, y, dist, nxt))
                     continue
@@ -605,19 +651,24 @@ _LOWER = {Severity.CRITICAL: Severity.HIGH, Severity.HIGH: Severity.MEDIUM}
 
 def not_read(ctx: r.RuleContext) -> list[str]:
     """Reads that were missing or partial: chains through them cannot be seen, so "no other chain" is not proven."""
+    if "chains_not_read" in ctx.cache:  # asked for once for each chain
+        return list(ctx.cache["chains_not_read"])
     snap = ctx.snap
     resource = snap.resource_app_role_assignments
     missing = {
         "agent_identities": False,  # never None: an unreadable list leaves agents out and is a partial read
         "owner_lists": False,  # the same: owners beyond the ones Graph returns with the object
-        "azure_role_assignments": snap.azure_role_assignments is None,
+        # a role on a management group whose subscriptions are not known is a link that cannot be placed
+        "azure_role_assignments": snap.azure_role_assignments is None or any(
+            ra["roleName"] in AZURE_CONTROL_ROLES and _covers(ctx, ra) is None for ra in snap.azure_role_assignments),
         "directory_roles": snap.directory_role_assignments is None,
         "app_federated_credentials": snap.app_federated_credentials is None,
         "mi_federated_credentials": snap.mi_federated_credentials is None,
         # one API that refused is enough: its permissions lead to tenant-wide data on their own
         "resource_permissions": resource is None or any(v is None for v in resource.values()),
     }
-    return [k for k, v in missing.items() if v or k in snap.partial_reads]
+    ctx.cache["chains_not_read"] = [k for k, v in missing.items() if v or k in snap.partial_reads]
+    return list(ctx.cache["chains_not_read"])
 
 
 def _one_line(text: str) -> str:
@@ -681,7 +732,8 @@ def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
             "# Other links can join the same identities: scan again after the change.",
             # held, like every command that takes something away: pasting the block must not stop a pipeline
             r._hold(cut.fix) if cut.fix else
-            "# No command: an id in this step is not in the shape Microsoft gives it. Remove the link by hand.",
+            "# No command: an id in this step is missing, or not in a form this report puts in a command. Remove the link "
+            "by hand: the evidence of the step holds what was read.",
         ]),
         evidence={
             "door": chain.door.how,
