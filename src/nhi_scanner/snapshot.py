@@ -64,11 +64,14 @@ SRC_SPONSORS = "GET /v1.0/servicePrincipals/{id}/microsoft.graph.agentIdentity/s
 SRC_GRAPH_PERMISSIONS = "GET /v1.0/servicePrincipals/{Microsoft Graph}/appRoleAssignedTo"
 SRC_RESOURCE_PERMISSIONS = "GET /v1.0/servicePrincipals/{Exchange Online, SharePoint Online}/appRoleAssignedTo"
 SRC_DELEGATED_GRANTS = "GET /v1.0/oauth2PermissionGrants"
+SRC_CONSENTING_USERS = "GET /v1.0/users"
+SRC_ASSIGNMENTS = "GET /v1.0/servicePrincipals/{id}/appRoleAssignedTo"
 SRC_FEDERATED_APPS = "GET /v1.0/applications/{id}/federatedIdentityCredentials"
 SRC_AI_ACCOUNTS = "GET ARM /subscriptions/{id}/providers/Microsoft.CognitiveServices/accounts"
 SRC_FEDERATED_MI = "GET ARM .../userAssignedIdentities/{name}/federatedIdentityCredentials"
 SRC_DIRECTORY_ROLES = "GET /v1.0/roleManagement/directory/roleAssignments"
 SRC_SIGNIN_ACTIVITY = "GET /beta/reports/servicePrincipalSignInActivities"
+SRC_AUDIT_LOG = "GET /v1.0/auditLogs/directoryAudits"
 SRC_AZURE_RBAC = "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
 
 
@@ -178,14 +181,25 @@ class TenantSnapshot:
     # Entra role assignments of the users who consented to an app for themselves: user id -> raw assignments
     # ({"id", "roleDefinitionId", "directoryScopeId"}). None when directory roles could not be read.
     consenting_user_roles: Optional[dict[str, list[dict[str, Any]]]] = None
-    # user id -> {"userPrincipalName", "accountEnabled"}, read only for consenting users who hold a role
+    # user id -> {"userPrincipalName", "displayName", "accountEnabled"}: every consenting user who holds a role, and
+    # the first ones of each app. A user missing here was not read, or no longer exists.
     consenting_users: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # service principal id -> who was assigned to it, as GET /servicePrincipals/{id}/appRoleAssignedTo returns them
+    # (principalId, principalType, principalDisplayName, createdDateTime). An id missing here was not read. The whole
+    # field is None when none of them could be read.
+    app_assignments: Optional[dict[str, list[dict[str, Any]]]] = None
     # Application permissions on the other APIs in RESOURCE_APIS: resource appId -> its appRoleAssignedTo entries
     # (service principals only), or None when that API's grants could not be read. An API whose service principal
     # is not in the tenant has an empty list: nothing can be granted on it. The whole field is None when not read.
     resource_app_role_assignments: Optional[dict[str, Optional[list[dict[str, Any]]]]] = None
     # appIds the sign-in report lists without a date the scanner can read: whether and when they signed in is unknown
     signin_unreadable: set[str] = field(default_factory=set)
+    # appId -> the last sign-in of each kind (models.SignInKind) that has one. An app of the report missing here has a date of
+    # these that cannot be read. None when the kinds were not read.
+    signin_kinds: Optional[dict[str, dict[str, datetime]]] = None
+    # The creations and consents in the Entra audit log that name an identity of this scan, as GET /auditLogs/directoryAudits
+    # returns them, reduced to what the record uses. None when the log could not be read whole.
+    audit_events: Optional[list[dict[str, Any]]] = None
     # Rows of the sign-in report without an appId: with any, "never signed in" is not proven for anyone
     signin_nameless: int = 0
     # Reads that answered only in part (one subscription refused, the others read), by the name chains.not_read uses.

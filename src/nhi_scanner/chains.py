@@ -59,6 +59,7 @@ from . import rules as r
 
 # Doors, most realistic first: the order decides which door a chain is told from when an identity has several.
 AGENT_INPUT = "agent_input"  # anyone who can send a mail or share a document the agent reads
+FOREIGN_ISSUER = "foreign_issuer"  # whoever controls an address that imitates GitHub's issuer
 GITHUB_ACTIONS = "github_actions"  # anyone who can run a workflow the federated credential trusts
 THIRD_PARTY = "third_party"  # a breach at the vendor that publishes the app
 CLIENT_SECRET = "client_secret"  # a client secret that leaks
@@ -227,27 +228,39 @@ def _doors(ctx: r.RuleContext, e: NHIEntity) -> list[Step]:
         federated += [(SRC_FEDERATED_APPS, f) for f in ctx.snap.app_federated_credentials.get(app["id"], [])]
     if ctx.snap.mi_federated_credentials is not None:
         federated += [(SRC_FEDERATED_MI, f) for f in ctx.snap.mi_federated_credentials.get(e.entity_id, [])]
+    fakes = [(src, f) for src, f in federated if r.imitates_github(f.get("issuer"))]
+    if fakes:  # its owner writes the subject too, so no subject makes it narrower
+        out.append(Step(
+            "door", FOREIGN_ISSUER, e.entity_id,
+            f"'{e.display_name}' trusts tokens that are not GitHub's: {r.imitation_text(fakes[0][1]['issuer'])}",
+            tuple(Proof(s, f"federated credential {x.get('name') or x.get('id')}: issuer {x['issuer']}") for s, x in fakes),
+            assumption="whoever controls that address is hostile, or is breached",
+        ))
     loose = []
     for src, f in federated:
-        if not str(f.get("issuer") or "").startswith(r.GITHUB_ISSUER):
+        if not r.is_github_issuer(f.get("issuer")):
             continue
         risk = r.github_subject_risk(f.get("subject"))
         if risk and risk[0] is Severity.HIGH:
             loose.append((src, f, risk[1]))
-    loose.sort(key=lambda t: not t[1].get("subject"))  # a subject Graph returns proves the door; prefer it
+    # a subject Graph returns, on an issuer written as GitHub writes it, proves the door; prefer it
+    loose.sort(key=lambda t: (not t[1].get("subject"), not r.github_issuer_as_written(t[1]["issuer"])))
     if loose:
         src, f, why = loose[0]
         flexible = not f.get("subject")
+        odd_issuer = not r.github_issuer_as_written(f["issuer"])
         out.append(Step(
             "door", GITHUB_ACTIONS, e.entity_id,
             f"GitHub Actions can sign in as '{e.display_name}': {why}",
             tuple(Proof(s, f"federated credential {x.get('name') or x.get('id')}: subject "
                            f"{x.get('subject') or '(flexible, not returned by Graph)'}") for s, x, _ in loose),
-            proven=not flexible,
+            proven=not flexible and not odd_issuer,
             assumption=("the attacker can run a workflow the credential trusts: write access to the repository, or "
                         "pull requests from forks given write tokens"
                         + ("; and the matching expression, not returned by Graph v1.0, admits such a workflow"
-                           if flexible else "")),
+                           if flexible else "")
+                        + ("; and Entra accepts GitHub's token although the issuer is not written as GitHub writes it"
+                           if odd_issuer else "")),
         ))
 
     if e.raw_metadata.get("is_external_app") and not e.raw_metadata.get("is_microsoft_first_party"):
@@ -589,12 +602,13 @@ def find_chains(ctx: r.RuleContext) -> dict[str, dict[str, Chain]]:
 
 _DOOR_TITLE = {
     AGENT_INPUT: "a mail or document this AI agent reads",
+    FOREIGN_ISSUER: "an issuer that imitates GitHub's",
     GITHUB_ACTIONS: "a GitHub Actions workflow",
     THIRD_PARTY: "a breach at this app's vendor",
     CLIENT_SECRET: "a leaked client secret",
 }
-_DOOR_SHORT = {AGENT_INPUT: "AI agent input", GITHUB_ACTIONS: "GitHub Actions", THIRD_PARTY: "vendor breach",
-               CLIENT_SECRET: "leaked secret"}
+_DOOR_SHORT = {AGENT_INPUT: "AI agent input", FOREIGN_ISSUER: "imitated GitHub", GITHUB_ACTIONS: "GitHub Actions",
+               THIRD_PARTY: "vendor breach", CLIENT_SECRET: "leaked secret"}
 _GOAL_TITLE = {
     TENANT_TAKEOVER: "tenant takeover",
     AZURE_TAKEOVER: "Azure subscription takeover",
@@ -675,6 +689,8 @@ def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
         ),
         attack_path_context=numbered,
         remediation_cli="\n".join([
+            *(["# First remove the trust that opens this chain, with the command of NHI-SEC-006 on the same identity: its issuer is not GitHub."]
+              if chain.door.how == "foreign_issuer" else []),
             # tenant names only ever appear in comment lines, and nothing in them can start a new line
             f"# Break the chain at step {chain.steps.index(cut) + 1}: {_one_line(cut.fix_text or '')}.",
             f"# What this changes: {_one_line(cut.consequence or '')}.",

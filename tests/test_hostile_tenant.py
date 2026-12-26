@@ -41,7 +41,9 @@ def hostile_snapshot():
         obj["tags"] = [EVIL]
     for creds in (snap.app_federated_credentials or {}).values():
         for f in creds:
-            f.update(name=f"fic {EVIL}", subject=f"repo:org/x:pull_request {EVIL}", issuer=f"https://token.actions.githubusercontent.com{EVIL}")
+            f.update(name=f"fic {EVIL}", subject=f"repo:org/x:pull_request {EVIL}", issuer="https://token.actions.githubusercontent.com")
+        if creds:  # and next to GitHub's own, an issuer that imitates it
+            creds.append({**creds[0], "id": "fic-evil", "issuer": f"https://token.actions.githubusercontent.com{EVIL}"})
     for creds in (snap.mi_federated_credentials or {}).values():
         for f in creds:
             f.update(name=f"fic {EVIL}", subject=EVIL, identity_id=f"/subscriptions/s/resourceGroups/rg {EVIL}/providers/x/{EVIL}")

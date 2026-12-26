@@ -60,7 +60,8 @@ def _is_github_trust(value: str) -> bool:
             and isinstance(audiences, list) and all(_is(r"[A-Za-z0-9][A-Za-z0-9:/._-]*|<AUDIENCE>")(str(a)) for a in audiences))
 
 
-_GITHUB_ISSUER = r"https://token\.actions\.githubusercontent\.com"
+# The name of an enterprise is always for the reader to fill in: the one in the tenant, or in a payload, may be anybody's
+_GITHUB_ISSUER = r"https://token\.actions\.(githubusercontent|<ENTERPRISE>\.ghe)\.com(/<ENTERPRISE>)?"
 # Object ids, and Azure resource ids. A resource group may have letters of any alphabet, but a bash without a UTF-8 locale
 # drops them, and the command would name another group
 _ID_SHAPE = r"[A-Za-z0-9_/][A-Za-z0-9_/.()-]*"
@@ -102,13 +103,14 @@ _REST = re.compile(
 # Written only commented out: they take something away, or need a value first
 _HELD_COMMANDS = _COMMANDS | {
     ("resource", "update"): {"--ids": _ID, "--set": _is(r"properties\.disableLocalAuth=true")},
-    ("identity", "federated-credential", "update"): {**_IDENTITY, "--subject": _is(r"repo:<ORG>/<REPO>:[a-z:/]+")},
+    ("identity", "federated-credential", "update"): {**_IDENTITY, "--issuer": _is(_GITHUB_ISSUER),
+                                                        "--subject": _is(r"repo:<ORG>/<REPO>:[a-z:/]+")},
     ("identity", "federated-credential", "delete"): _IDENTITY,
     ("keyvault", "secret", "set"): {"--vault-name": _is("<VAULT_NAME>"), "--name": _ID, "-o": _is("none"),
                                     "--value": _is("<NEW_SECRET>")},
 }
 # A command has every option the rules give it, except these; and without the others below it prints a new secret
-_OPTIONAL = {"-o", "--subscription", "--body"}
+_OPTIONAL = {"-o", "--subscription", "--body", "--issuer"}
 _ALSO_REQUIRED = {("ad", "app", "credential", "reset"): {"--append"}, ("keyvault", "secret", "set"): {"-o"}}
 _HELD = re.compile(r"[#\s]*az(?=\s|$)", re.IGNORECASE)
 _NEVER = re.compile(r"[;&|`]|\$\(")  # in a command, not even between quotes

@@ -190,7 +190,7 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
                     "password_credential_count": len(app.get("passwordCredentials") or []),
                     "certificate_credential_count": len(app.get("keyCredentials") or []),
                 },
-                record=application_record(snap, app, has_local_sp=sp is not None),
+                record=application_record(snap, app, index, has_local_sp=sp is not None),
             )
         )
 
