@@ -700,9 +700,55 @@ def secrets_expiring_soon(ctx: RuleContext) -> list[SecurityFinding]:
 # --------------------------------------------------------------------------- #
 
 GITHUB_ISSUER = "https://token.actions.githubusercontent.com"
+# GitHub's issuers: github.com, or an enterprise with data residency (token.actions.<name>.ghe.com), alone or with the
+# enterprise's name as the path. Anything else that merely starts the same way ("...githubusercontent.com.example.net")
+# is another host, with other keys. Whatever starts like GitHub's is one or the other, never left out: capitals, a port
+# or a final slash count as GitHub although Entra may not match them with its token, because it is better to show a trust
+# that may be dead than to hide a live one.
+_GITHUB_HOST = r"token\.actions\.(?:githubusercontent\.com|[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.ghe\.com)"
+_GITHUB_ISSUER_EXACT = re.compile(rf"https://{_GITHUB_HOST}(?:/[a-z0-9_-]+)?", re.ASCII)
+_STARTS_LIKE_GITHUB = re.compile(rf"https://{_GITHUB_HOST}", re.IGNORECASE | re.ASCII)
 _GITHUB_SUBJECT = re.compile(r"^repo:(?P<repo>[^:]+)(?::(?P<rest>.*))?$")
 _MAIN_BRANCHES = {"main", "master"}
 _ESCALATE = {Severity.HIGH: Severity.CRITICAL, Severity.MEDIUM: Severity.HIGH}
+
+
+def _starts_like_github(issuer: Any) -> bool:
+    return isinstance(issuer, str) and _STARTS_LIKE_GITHUB.match(issuer.strip()) is not None
+
+
+def is_github_issuer(issuer: Any) -> bool:
+    return _starts_like_github(issuer) and not _foreign_hosts(issuer)
+
+
+def github_issuer_as_written(issuer: str) -> bool:
+    """A GitHub issuer spelled as GitHub writes it in its tokens: Microsoft says the two must match."""
+    return _GITHUB_ISSUER_EXACT.fullmatch(issuer) is not None
+
+
+def _foreign_hosts(issuer: str) -> list[str]:
+    """The hosts an issuer names that are not GitHub's: after any "user@", without port and final dot. Some parsers end
+    the host at a backslash and others do not, so it is read both ways: one that leads elsewhere is enough."""
+    rest = issuer.strip().lower().removeprefix("https://")
+    hosts = []
+    for end in (r"[/?#\\]", r"[/?#]"):
+        authority = re.split(end, rest, maxsplit=1)[0]
+        host = re.sub(r":\d*$", "", authority.rsplit("@", 1)[-1]).rstrip(".")
+        if host and host not in hosts and re.fullmatch(_GITHUB_HOST, host, re.ASCII) is None:
+            hosts.append(host)
+    return hosts
+
+
+def imitates_github(issuer: Any) -> bool:
+    """An issuer that starts exactly like GitHub's and names another host: the tokens it vouches for are not GitHub's.
+    Other look-alikes (a missing letter, http) are not recognised."""
+    return _starts_like_github(issuer) and bool(_foreign_hosts(issuer))
+
+
+def imitation_text(issuer: str) -> str:
+    # the end of a host name says whose it is
+    hosts = [f"'{h if len(h) <= 80 else '...' + h[-80:]}'" for h in _foreign_hosts(issuer)]
+    return f"the issuer only starts like GitHub's, it is at {' or '.join(hosts)}: whoever controls that address can issue the token"
 
 
 def github_subject_risk(subject: Optional[str]) -> Optional[tuple[Severity, str]]:
@@ -745,6 +791,15 @@ def _federation_targets(ctx: RuleContext) -> list[tuple[NHIEntity, list[dict[str
     return out
 
 
+def _canonical_issuer(issuer: str) -> str:
+    """A GitHub issuer as it goes into a command, with a placeholder for the enterprise's name: who can edit the credential
+    may have written another enterprise there, and the new one would keep the trust in it."""
+    start = _STARTS_LIKE_GITHUB.match(issuer.strip()).group().lower()
+    path = issuer.strip()[len(start):].partition("/")[2].strip("/")
+    host = GITHUB_ISSUER if start == GITHUB_ISSUER else "https://token.actions.<ENTERPRISE>.ghe.com"
+    return host + ("/<ENTERPRISE>" if path else "")
+
+
 _SAFE_AUDIENCE = re.compile(r"[A-Za-z0-9][A-Za-z0-9:/._-]{0,599}")
 
 
@@ -755,47 +810,69 @@ def _audiences(f: dict[str, Any]) -> list[str]:
             for a in f.get("audiences") or ["api://AzureADTokenExchange"]]
 
 
+def _names_an_enterprise(f: dict[str, Any]) -> bool:
+    return "<ENTERPRISE>" in _canonical_issuer(f["issuer"])
+
+
 def _federation_fix(app_id: Optional[str], f: dict[str, Any]) -> str:
     better = "repo:<ORG>/<REPO>:environment:production"
+    # an update keeps what it does not name: with another enterprise in the issuer, the new subject would be theirs to match
+    issuer = _canonical_issuer(f["issuer"]) if _names_an_enterprise(f) else None
     if app_id and not f.get("subject"):
         # a flexible credential has no subject to change: replace it with one bound to a single subject
-        params = json.dumps({"name": f"{_name(f.get('name'), 'github')}-bound", "issuer": GITHUB_ISSUER, "subject": better,
+        params = json.dumps({"name": f"{_name(f.get('name'), 'github')}-bound", "issuer": _canonical_issuer(f["issuer"]), "subject": better,
                              "audiences": _audiences(f)}, separators=(",", ":"))
         return "\n".join([
             f"# '{_name(f.get('name'), 'this credential')}' is flexible: create a bound credential, move the workflow to it, "
             "then delete the old one",
             _hold(f"az ad app federated-credential create --id {app_id} --parameters '{params}'"),
-            _hold(f"az ad app federated-credential delete --id {app_id} "
-                  f"--federated-credential-id {_name(f.get('id'), '"<CREDENTIAL_ID>"')}"),
+            _federation_removal(app_id, f),
         ])
     if app_id:
-        params = json.dumps({"subject": better}, separators=(",", ":"))
+        params = json.dumps({**({"issuer": issuer} if issuer else {}), "subject": better}, separators=(",", ":"))
         return _hold(f"az ad app federated-credential update --id {app_id} "
                      f"--federated-credential-id {_name(f.get('id'), '"<CREDENTIAL_ID>"')} --parameters '{params}'")
+    return _hold(f"az identity federated-credential update {_identity_credential(f)}"
+                 + (f' --issuer "{issuer}"' if issuer else "") + f' --subject "{better}"')
+
+
+def _identity_credential(f: dict[str, Any]) -> str:
+    """The arguments that name one federated credential of a managed identity."""
     parts = (f.get("identity_id") or "").split("/")
     lower = [p.lower() for p in parts]
     rg = parts[lower.index("resourcegroups") + 1] if "resourcegroups" in lower[:-1] else None
-    return _hold(f"az identity federated-credential update --name {_name(f.get('name'), '"<CREDENTIAL_NAME>"')} "
-                 f"--identity-name {_name(parts[-1], '"<IDENTITY_NAME>"')} "
-                 f"--resource-group {_name(rg, '"<RESOURCE_GROUP>"')} --subject \"{better}\"")
+    sub = parts[lower.index("subscriptions") + 1] if "subscriptions" in lower[:-1] else None
+    return (f"--name {_name(f.get('name'), '"<CREDENTIAL_NAME>"')} --identity-name {_name(parts[-1], '"<IDENTITY_NAME>"')} "
+            f"--resource-group {_name(rg, '"<RESOURCE_GROUP>"')} --subscription {_name(sub, '"<SUBSCRIPTION_ID>"')}")
+
+
+def _federation_removal(app_id: Optional[str], f: dict[str, Any]) -> str:
+    if app_id:
+        return _hold(f"az ad app federated-credential delete --id {app_id} "
+                     f"--federated-credential-id {_name(f.get('id'), '"<CREDENTIAL_ID>"')}")
+    return _hold(f"az identity federated-credential delete {_identity_credential(f)}")
 
 
 @rule(
     "NHI-SEC-006", FindingCategory.SECRET_HYGIENE, requires="federation",
-    title="GitHub Actions trust bound too loosely",
-    action="Bind the federated credential to a protected environment or the main branch",
+    title="GitHub Actions trust bound too loosely, or an issuer that imitates GitHub's",
+    action="Remove a trust in an issuer that is not GitHub's; bind the others to a protected environment or the main branch",
     owasp=("NHI6:2025",),
 )
 def loose_github_federation(ctx: RuleContext) -> list[SecurityFinding]:
     out = []
     for entity, creds, sp_id, app_id in _federation_targets(ctx):
-        risky = []
+        loose, fakes = [], []
         for f in creds:
-            if not str(f.get("issuer") or "").startswith(GITHUB_ISSUER):
-                continue
-            risk = github_subject_risk(f.get("subject"))
-            if risk:
-                risky.append((f, *risk))
+            if imitates_github(f.get("issuer")):
+                fakes.append((f, Severity.HIGH, imitation_text(f["issuer"])))
+            elif is_github_issuer(f.get("issuer")):
+                risk = github_subject_risk(f.get("subject"))
+                if risk:
+                    doubt = ("" if github_issuer_as_written(f["issuer"]) else "; the issuer is not written as GitHub writes "
+                             "it, so Entra may refuse the token")
+                    loose.append((f, risk[0], risk[1] + doubt))
+        risky = fakes + loose
         if not risky:
             continue
         severity = max((sev for _, sev, _ in risky), key=lambda s: s.rank)
@@ -803,22 +880,39 @@ def loose_github_federation(ctx: RuleContext) -> list[SecurityFinding]:
         if privileged:
             severity = _ESCALATE.get(severity, severity)
         lines = [f"{f.get('subject') or '(flexible)'}: {why}" for f, _, why in risky]
+        title, trusts, context, fix = [], [], [], []
+        if fakes:
+            title.append(f"{len(fakes)} trust(s) imitate GitHub Actions with another issuer")
+            trusts.append("an issuer that imitates GitHub's")
+            context.append("Adding a trust in an issuer the attacker controls is a known way to keep access. This one also "
+                           "reads like GitHub's, so it can pass for a normal pipeline: whoever controls that address can "
+                           "sign in as this identity, whatever the subject says.")
+            fix += ["# Not GitHub: find out who added this trust and when "
+                    f"({'Entra audit log' if app_id else 'Azure activity log'}), then remove it.",
+                    "# Any workload that signs in through this issuer stops working:"]
+            fix += [_federation_removal(app_id, f) for f, _, _ in fakes]
+        if loose:
+            title.append(f"GitHub Actions can sign in as this identity from {len(loose)} loosely bound trust(s)")
+            trusts.append("GitHub Actions tokens")
+            context.append("Workload identity federation removes the secret, not the trust: a GitHub token whose subject "
+                           "matches signs in as this identity, with no secret to steal. Whoever can open that pull request, "
+                           "push to that branch or run in that environment gets the identity.")
+            fix += ["# Narrow each trust: change the environment or branch of the workflow first, then the credential:"]
+            if any(_names_an_enterprise(f) for f, _, _ in loose):
+                fix.append("# ENTERPRISE is the name of your own GitHub enterprise. If the issuer in the evidence names another one, "
+                           "delete that trust instead.")
+            fix += [_federation_fix(app_id, f) for f, _, _ in loose]
+            fix += ["# In GitHub: require reviewers and protected branches on that environment.",
+                    "# Repositories created, renamed or transferred since 15 July 2026, or opted in, write the subject with an id "
+                    "after each name, as in repo:ORG@ORG_ID/REPO@REPO_ID: copy it from GitHub."]
         out.append(ctx.finding(
             entity, "NHI-SEC-006",
             category=FindingCategory.SECRET_HYGIENE,
             severity=severity,
-            title=f"GitHub Actions can sign in as this identity from {len(risky)} loosely bound trust(s)",
-            description=(f"'{entity.display_name}' trusts GitHub Actions tokens with: " + "; ".join(lines) + "."),
-            attack_path_context=(
-                "Workload identity federation removes the secret, not the trust: a GitHub token whose subject matches "
-                "signs in as this identity, with no secret to steal. Whoever can open that pull request, push to that "
-                "branch or run in that environment gets the identity. " + _blast_radius(ctx, sp_id)
-            ),
-            remediation_cli="\n".join(
-                ["# Narrow each trust: change the environment or branch of the workflow first, then the credential:"]
-                + [_federation_fix(app_id, f) for f, _, _ in risky]
-                + ["# In GitHub: require reviewers and protected branches on that environment."]
-            ),
+            title="; ".join(title),
+            description=f"'{entity.display_name}' trusts {' and '.join(trusts)} with: " + "; ".join(lines) + ".",
+            attack_path_context=" ".join(context) + " " + _blast_radius(ctx, sp_id),
+            remediation_cli="\n".join(fix),
             evidence={"credentials": [{"name": f.get("name"), "issuer": f.get("issuer"), "subject": f.get("subject"),
                                        "risk": why} for f, _, why in risky], "privileged": privileged},
         ))
