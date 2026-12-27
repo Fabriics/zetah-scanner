@@ -224,6 +224,34 @@ def test_attack_chain_steps_read_as_text(demo_payload, tmp_path):
     assert "{'source'" not in text and "'read_at'" not in text  # nested proofs are written out, not as Python
 
 
+def with_other_roads(payload, roads):
+    p = payload.model_copy(deep=True)
+    for f in p.findings:
+        if f.rule_id == "NHI-CHAIN-001":
+            f.evidence["other_roads"] = roads(f.evidence)
+    return p
+
+
+def test_another_road_is_one_line_that_reads_as_text(demo_payload, tmp_path):
+    keys = ("door", "goal", "proven", "identities", "hops", "cut_step", "other_doors", "steps")
+    p = with_other_roads(demo_payload, lambda ev: [{k: ev[k] for k in keys}, {**{k: ev[k] for k in keys}, "proven": False}])
+    chain = next(f for f in p.findings if f.rule_id == "NHI-CHAIN-001")
+    _, text = pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))
+    flat = " ".join(text.split())
+    assert flat.count("The link to remove: ") >= 2 and ", not proven: '" in flat
+    assert chain.evidence["steps"][1]["to_name"] in flat
+    assert "{'source'" not in flat and "'read_at'" not in flat
+
+
+@pytest.mark.parametrize("roads", [
+    "a string", None, {"a": 1}, [None], ["x"], [[]], [{}], [{"steps": "x"}], [{"steps": [None], "goal": "g"}],
+    [{"steps": [{"text": 3, "kind": "control"}], "goal": "g"}], [{"steps": [{"text": "t", "kind": "control"}], "goal": ["g"]}],
+    [{"steps": [{"text": "<b>&x", "kind": "control", "to_name": {"a": "\u202e"}}], "goal": "<i>"}] * 300,
+])
+def test_other_roads_in_another_shape_do_not_stop_the_report(demo_payload, tmp_path, roads):
+    write_pdf_report(with_other_roads(demo_payload, lambda ev: roads), tmp_path / "odd.pdf")
+
+
 def test_the_summary_keeps_the_five_weightiest_recommendations(demo_payload, tmp_path):
     from src.nhi_scanner.pdf_report import _Report  # noqa: PLC0415
 

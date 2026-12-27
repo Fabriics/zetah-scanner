@@ -414,6 +414,20 @@ def _fmt_time(v: Any) -> str:
     return "at an unknown time" if v is None else str(v)
 
 
+def _road_line(road: dict[str, Any]) -> Optional[str]:
+    """Another road of an attack chain in one line: where it arrives, through whom, the link to remove. Its proofs are in
+    the JSON. None when it is not in the shape the scanner writes: then everything it holds is shown."""
+    steps = road.get("steps")
+    if not isinstance(steps, list) or not all(isinstance(s, dict) and isinstance(s.get("text"), str) for s in steps):
+        return None
+    links = [s for s in steps if s.get("kind") == "control"]
+    if not links or not isinstance(road.get("goal"), str):
+        return None
+    names = [links[0].get("identity_name"), *(s.get("to_name") for s in links)]
+    return (f"{_humanize_key(road['goal'])}, {'proven' if road.get('proven') is True else 'not proven'}: "
+            f"{' -> '.join(repr(n) for n in names)}. The link to remove: {links[0]['text']}")
+
+
 def _evidence_lines(evidence: dict[str, Any]) -> list[str]:
     def text(value: str) -> str:
         return _t(value, EVIDENCE_TEXT)
@@ -428,7 +442,8 @@ def _evidence_lines(evidence: dict[str, Any]) -> list[str]:
         label = f"<font name='{SEMI}' color='{_hex(INK)}'>{_t(_humanize_key(key))}:</font>"
         if isinstance(value, list) and value and all(isinstance(v, dict) for v in value):
             lines.append(label)
-            lines += ["&nbsp;&nbsp;• " + text("; ".join(f"{_humanize_key(k)}: {nested(v)}" for k, v in item.items()))
+            lines += ["&nbsp;&nbsp;• " + text((_road_line(item) if key == "other_roads" else None)
+                                              or "; ".join(f"{_humanize_key(k)}: {nested(v)}" for k, v in item.items()))
                       for item in value]
         elif isinstance(value, dict):
             lines.append(f"{label} {text(', '.join(f'{_humanize_key(k)}={_fmt_scalar(v)}' for k, v in value.items()))}")

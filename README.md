@@ -144,7 +144,15 @@ rests on something the scan does not read (an agent's tools, the app instance lo
 assignment, or an agent known only by its name) is marked as not proven, and the chain is reported as possible, one
 severity lower. Only chains across at least two identities are reported, up to three links by default
 (`RuleConfig.chain_max_hops`). The finding names the first link, what removing it takes away, and holds the command
-(commented out): other links can join the same identities, so scan again after the change. Role Based Access
+(commented out). It then lists the other roads that start from the same identity: the ones through another link, which
+stay open once that link is gone, and the ones that reach another goal, such as Azure behind a tenant takeover. There is
+one for each link to remove and goal, up to ten in full with their commands. `other_roads_count` says how many there are,
+and `other_roads_partial` is true when the search stopped before the end and there may be more. Two chains that share the
+first link and the goal are told once, and in rare cases removing the link of another road closes the first one too.
+An identity that already controls Azure by a role of its own needs no chain to reach it from a stolen credential. If it is
+an AI agent too, its other roads to Azure are told from what the agent reads, as possible, and become proven once that
+role is gone. If it is not, they are listed only when that role is among the links to remove.
+Scan again after the change. Role Based Access
 Control Administrator as a link, roles at management-group scope and narrower Azure roles (Website Contributor,
 Virtual Machine Contributor) are not followed yet, and neither is the link from an Entra Agent ID blueprint to the
 agents its credentials act for: those chains are missed, never invented. When a read the chains rest on is missing
