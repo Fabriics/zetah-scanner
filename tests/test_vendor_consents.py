@@ -253,6 +253,21 @@ def test_the_same_consent_twice_is_told_once():
     assert f.title.count("Mail.Read") == 1 and len(f.evidence["permissions"]) == 2
 
 
+@pytest.mark.parametrize("broken", [{"scope": None}, {"id": None}, {"id": "g-0", "scope": None}])
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_consent_in_a_shape_graph_does_not_write_loses_no_scan(broken, missing):
+    snap = snapshot("openid Mail.Read")
+    consent(snap, "Files.Read.All")
+    g = snap.delegated_permission_grants[-1]
+    g.update(broken)
+    if missing:
+        for k in [k for k, v in broken.items() if v is None]:
+            del g[k]
+    f = found(snap)
+    assert "Mail.Read" in f.title and all(is_safe_held(line[2:]) for line in f.remediation_cli.splitlines() if line.startswith("# az "))
+    assert ("Files.Read.All" in f.title) is ("scope" not in broken) and "/unknown" not in f.remediation_cli
+
+
 def test_two_spellings_are_one_permission():
     snap = snapshot("Mail.Read mail.read Tasks.Read")
     consent(snap, "tasks.read MAIL.READ")

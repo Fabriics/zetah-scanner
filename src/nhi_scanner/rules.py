@@ -1466,7 +1466,7 @@ def _consented_for_all(ctx: RuleContext, sp_id: str) -> tuple[list[dict[str, Any
             for pattern, impact, sev, why in _CONSENT_REACH.get(app_id, ()):
                 if re.fullmatch(pattern, scope, re.IGNORECASE):
                     judged.append({"api": _CONSENT_APIS[app_id], "permission": scope, "write": bool(_SCOPE_WRITES.search(scope)),
-                                   "impact": impact, "severity": sev, "why": why, "grant_id": g["id"]})
+                                   "impact": impact, "severity": sev, "why": why, "grant_id": str(g.get("id") or "unknown")})
                     break
             else:
                 if app_id != MS_GRAPH_APP_ID or scope.lower() not in _ONLY_SIGN_IN:
@@ -1483,10 +1483,10 @@ def _narrow_consents(ctx: RuleContext, sp_id: str, judged: list[dict[str, Any]])
     grants = {p["grant_id"] for p in judged}
     lines = []
     for g in ctx.consents[sp_id]["all_users"]:
-        if g["id"] not in grants:
+        if not g.get("id") or g["id"] not in grants:
             continue
         url = f"{GRAPH_API}/oauth2PermissionGrants/{g['id']}"
-        scopes = {s.lower() for s in g["scope"].split()}
+        scopes = {s.lower() for s in (g.get("scope") or "").split()}
         kept = [s for s in SIGN_IN_SCOPES if s.lower() in scopes]
         if kept and ctx.msgraph_sp_id == g.get("resourceId"):
             lines.append(f"az rest --method PATCH --url {url} --body '{{\"scope\":\"{' '.join(kept)}\"}}'")
