@@ -625,7 +625,7 @@ def test_a_check_that_did_not_run_is_not_a_zero(tmp_path):
     assert r.checked(FindingCategory.AZURE_RBAC_PRIVILEGE) == r.checked(FindingCategory.DORMANT_NHI) == "none"
     assert r.checked(FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS) == "some"
     text = " ".join(pdf_text(write_pdf_report(p, tmp_path / "r.pdf"))[1].split())
-    assert text.count("Not checked") >= 2 and "so what they can do is unknown" in text
+    assert text.count("Not checked") >= 2 and "so what they can do by themselves is unknown" in text
 
 
 @pytest.mark.parametrize("command", [

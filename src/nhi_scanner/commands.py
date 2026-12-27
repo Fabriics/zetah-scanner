@@ -100,8 +100,15 @@ _REST = re.compile(
     r"|roleManagement/directory/roleAssignments/[\w-]+|oauth2PermissionGrants/[\w-]+) "
     r'|POST servicePrincipals/[\w-]+/(owners|microsoft\.graph\.agentIdentity/sponsors)/\$ref '
     r'\{"@odata\.id":"directoryObjects/<(OWNER|SPONSOR)_OBJECT_ID>"\}', re.ASCII)
+# What only signs a user in and opens no data of the organization: all that a command may write in a consent. A longer list, in
+# a payload somebody changed or older than the tenant, would give an app a permission instead of taking one away
+SIGN_IN_SCOPES = ("openid", "profile", "email", "offline_access", "User.Read", "User.ReadBasic.All")
+_SIGN_IN = "|".join(re.escape(s) for s in SIGN_IN_SCOPES)
+_REST_HELD = re.compile(rf'PATCH oauth2PermissionGrants/[\w-]+ \{{"scope":"({_SIGN_IN})( ({_SIGN_IN}))*"\}}', re.ASCII)
 # Written only commented out: they take something away, or need a value first
 _HELD_COMMANDS = _COMMANDS | {
+    ("ad", "sp", "update"): {"--id": _ID, "--set": _is(r"accountEnabled=(true|false)|appRoleAssignmentRequired=true")},
+    ("rest",): _COMMANDS[("rest",)] | {"--method": _is("POST|DELETE|PATCH")},
     ("resource", "update"): {"--ids": _ID, "--set": _is(r"properties\.disableLocalAuth=true")},
     ("identity", "federated-credential", "update"): {**_IDENTITY, "--issuer": _is(_GITHUB_ISSUER),
                                                         "--subject": _is(r"repo:<ORG>/<REPO>:[a-z:/]+")},
@@ -219,7 +226,9 @@ def _is_safe(line: str, commands: dict[tuple[str, ...], _Options]) -> bool:
             return False
     if name == ("rest",):
         (method,), (url,), body = given["--method"], given["--url"], given.get("--body", [""])[0]
-        return url.startswith(_GRAPH) and _REST.fullmatch(f"{method} {url.removeprefix(_GRAPH)} {body.replace(_GRAPH, '', 1)}") is not None
+        call = f"{method} {url.removeprefix(_GRAPH)} {body.replace(_GRAPH, '', 1)}"
+        # a PATCH passes only among the held ones: the live ones do not have that method
+        return url.startswith(_GRAPH) and any(shape.fullmatch(call) for shape in (_REST, _REST_HELD))
     return True
 
 

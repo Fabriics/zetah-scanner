@@ -225,8 +225,12 @@ def test_the_view_groups_by_vendor_tenant_most_exposed_first():
     payload = run_scan(_demo(), now=NOW)
     vendors = vendor_view(payload)
     assert [(v.tenant_id, v.publishers) for v in vendors] == [
-        (ACME, ["Acme Backup Inc."]), ("6d2b9c41-0000-4000-8000-0000000a1a10", ["Nimbus Labs"])]
-    acme, nimbus = vendors
+        (ACME, ["Acme Backup Inc."]), ("7f3d9b52-0000-4000-8000-000000000b17", ["Orbit Revenue Ltd."]),
+        ("6d2b9c41-0000-4000-8000-0000000a1a10", ["Nimbus Labs"])]
+    acme, orbit, nimbus = vendors
+    # no permission of its own: only what one consent for every user opens
+    assert orbit.worst is Severity.HIGH and orbit.write_count == 0 and orbit.apps[0].permissions == []
+    assert [p.permission for p in orbit.apps[0].consented] == ["Mail.ReadWrite", "Mail.Send", "Calendars.ReadWrite"]
     assert acme.worst is Severity.HIGH and acme.write_count == 3
     assert [a.entity.display_name for a in acme.apps] == ["Acme Backup for SharePoint", "Acme Cloud Backup"]
     assert nimbus.worst is None and nimbus.apps[0].permissions == []
@@ -234,14 +238,16 @@ def test_the_view_groups_by_vendor_tenant_most_exposed_first():
     assert [a.entity.display_name for a in apps_exposed_if(payload, ACME)] == [
         "Acme Backup for SharePoint", "Acme Cloud Backup"]
     assert apps_exposed_if(payload, "not-a-vendor") == []
-    assert summary_line(vendors) == ("3 third-party app(s) from 2 vendor(s); 1 vendor(s) hold tenant-wide "
-                                     "application permissions, with 3 permission(s) that can write or send.")
+    assert summary_line(vendors) == ("4 third-party app(s) from 3 vendor(s); 1 vendor(s) hold tenant-wide "
+                                     "application permissions, with 3 permission(s) that can write or send. 1 vendor(s) "
+                                     "can reach the data of every user who signs in to their apps.")
 
 
 def test_no_third_party_apps_means_no_pdf_section(tmp_path):
     snap = _demo()
     snap.service_principals = [sp for sp in snap.service_principals
-                               if sp.get("appOwnerOrganizationId") not in (ACME, "6d2b9c41-0000-4000-8000-0000000a1a10")]
+                               if sp.get("appOwnerOrganizationId") not in (
+                                   ACME, "6d2b9c41-0000-4000-8000-0000000a1a10", "7f3d9b52-0000-4000-8000-000000000b17")]
     payload = run_scan(snap, now=NOW)
     assert vendor_view(payload) == [] and summary_line([]) is None
     text = " ".join(p.extract_text() for p in PdfReader(str(write_pdf_report(payload, tmp_path / "r.pdf"))).pages)

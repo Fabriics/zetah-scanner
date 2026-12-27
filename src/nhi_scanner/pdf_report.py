@@ -1521,7 +1521,7 @@ class _Report:
             "exposed at once.")
         out += [self.para(_t(summary_line(vendors) or "")), Spacer(1, 8)]
         w = CONTENT_W
-        widths = [w * 0.24, w * 0.15, w * 0.45, w * 0.16]
+        widths = [w * 0.24, w * 0.15, w * 0.39, w * 0.22]
         rows: list[list[Any]] = []
         header_rows: list[int] = []
         listed = apps_listed = 0
@@ -1551,6 +1551,11 @@ class _Report:
                     perms += "<br/>Exchange or SharePoint not read"
                 consents = ("Not read" if not a.delegated_read else "None" if not a.delegated_scopes else
                             f"{a.delegated_scopes} scope(s)" + ("<br/>for all users" if a.delegated_all_users else ""))
+                named = list(dict.fromkeys(p.permission for p in a.consented))
+                if named:
+                    consents += "<br/>" + "<br/>".join(f"<font name='{MONO}' size=7>{_t(n, 60)}</font>" for n in named[:PERMISSION_ROWS])
+                    if len(named) > PERMISSION_ROWS:
+                        consents += f"<br/>and {len(named) - PERMISSION_ROWS} more"
                 rows.append([self.para(self.entity_label(e), "cell"), self.para(status, "cell"),
                              self.para(perms, "cell"), self.para(consents, "cell")])
         style = [s for r in header_rows for s in (
@@ -1564,7 +1569,8 @@ class _Report:
         out += [Spacer(1, 6), self.para(
             "Application permissions are read on Microsoft Graph, Exchange Online and SharePoint Online. Write "
             "permissions can change data or send mail on behalf of the organization. Delegated consents act as the "
-            "user who signs in, within that user's own access.", "small")]
+            "user who signs in, within that user's own access: the ones named were consented for every user and open "
+            "data or power.", "small")]
         return out
 
     def _vendor_label(self, v: Vendor) -> str:

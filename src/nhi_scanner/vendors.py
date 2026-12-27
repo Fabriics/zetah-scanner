@@ -17,7 +17,8 @@ from typing import Optional
 from .models import NHIEntity, SectionStatus, SecurityFinding, Severity, ZetahScanPayload
 from .snapshot import partial_reads
 
-VENDOR_RULE = "NHI-PERM-004"
+VENDOR_RULE = "NHI-PERM-004"  # application permissions: the app acts as itself
+CONSENT_RULE = "NHI-PERM-005"  # delegated permissions consented for every user: the app acts as whoever signed in
 _SEVERITIES = {s.value: s for s in Severity}
 
 
@@ -46,12 +47,19 @@ class VendorApp:
     delegated_scopes: int = 0
     delegated_all_users: bool = False
     delegated_read: bool = True
+    # what those consents open, when they open data or power: the finding and its permissions
+    consent_finding: Optional[SecurityFinding] = None
+    consented: list[VendorPermission] = field(default_factory=list)
     # False when Exchange Online or SharePoint Online refused: the permissions above are then only a part
     all_apis_read: bool = True
 
     @property
     def writes(self) -> list[VendorPermission]:
         return [p for p in self.permissions or [] if p.write]
+
+    @property
+    def worst(self) -> Optional[Severity]:
+        return max((f.severity for f in (self.finding, self.consent_finding) if f), key=lambda s: s.rank, default=None)
 
 
 @dataclass
@@ -62,7 +70,7 @@ class Vendor:
 
     @property
     def worst(self) -> Optional[Severity]:
-        return max((a.finding.severity for a in self.apps if a.finding), key=lambda s: s.rank, default=None)
+        return max((s for a in self.apps if (s := a.worst)), key=lambda s: s.rank, default=None)
 
     @property
     def write_count(self) -> int:
@@ -85,6 +93,7 @@ def _permissions(finding: Optional[SecurityFinding]) -> list[VendorPermission]:
 def vendor_view(payload: ZetahScanPayload) -> list[Vendor]:
     """Every third-party app in scope, grouped by its publisher's tenant, the most exposed vendor first."""
     findings = {f.entity_id: f for f in payload.findings if f.rule_id == VENDOR_RULE}
+    consents_of = {f.entity_id: f for f in payload.findings if f.rule_id == CONSENT_RULE}
     permissions_read = VENDOR_RULE in payload.metadata.rules_evaluated
     all_apis_read = "resource_permissions" not in partial_reads(payload.metadata.collection_warnings)
     vendors: dict[str, Vendor] = {}
@@ -105,11 +114,13 @@ def vendor_view(payload: ZetahScanPayload) -> list[Vendor]:
             delegated_scopes=len(consents),
             delegated_all_users=any(c.all_users for c in consents),
             delegated_read=e.record is not None and e.record.delegated_permissions.status is not SectionStatus.NOT_READ,
+            consent_finding=consents_of.get(e.entity_id),
+            consented=_permissions(consents_of.get(e.entity_id)),
             all_apis_read=all_apis_read,
         ))
     for v in vendors.values():
         v.publishers.sort()
-        v.apps.sort(key=lambda a: (-(a.finding.severity.rank if a.finding else 0), a.entity.display_name))
+        v.apps.sort(key=lambda a: (-(a.worst.rank if a.worst else 0), a.entity.display_name))
     return sorted(vendors.values(), key=lambda v: (-(v.worst.rank if v.worst else 0), -v.write_count,
                                                    v.publishers[0] if v.publishers else "~", v.tenant_id))
 
@@ -124,12 +135,14 @@ def summary_line(vendors: list[Vendor]) -> Optional[str]:
         return None
     apps = sum(len(v.apps) for v in vendors)
     found = f"{apps} third-party app(s) from {len(vendors)} vendor(s)"
+    consented = sum(1 for v in vendors if any(a.consent_finding for a in v.apps))
+    for_all = f" {consented} vendor(s) can reach the data of every user who signs in to their apps." if consented else ""
     if all(a.permissions is None for v in vendors for a in v.apps):
-        return f"{found}. Their application permissions were not read in this scan, so what they can do is unknown."
-    exposed = [v for v in vendors if v.worst]
+        return f"{found}. Their application permissions were not read in this scan, so what they can do by themselves is unknown.{for_all}"
+    exposed = [v for v in vendors if any(a.finding for a in v.apps)]
     writes = sum(v.write_count for v in vendors)
     return (f"{found}; {len(exposed)} vendor(s) hold tenant-wide "
-            f"application permissions, with {writes} permission(s) that can write or send."
+            f"application permissions, with {writes} permission(s) that can write or send.{for_all}"
             + ("" if all(a.all_apis_read for v in vendors for a in v.apps) else
                " Exchange Online or SharePoint Online permissions were not read, so there may be more."))
 
