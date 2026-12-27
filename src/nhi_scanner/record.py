@@ -13,6 +13,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Container, Optional
 
+from . import signins
 from .models import (
     MAX_AUDIT_EVENTS,
     MAX_LISTED,
@@ -29,6 +30,8 @@ from .models import (
     AzureRolesSection,
     Credential,
     CredentialsSection,
+    CredentialUse,
+    CredentialUseSection,
     DelegatedPermission,
     DelegatedPermissionsSection,
     FederatedCredential,
@@ -38,6 +41,7 @@ from .models import (
     GraphPermission,
     GraphPermissionsSection,
     IdentityRecord,
+    NetworkUse,
     OwnersSection,
     Person,
     PrincipalType,
@@ -55,12 +59,14 @@ from .snapshot import (
     SRC_AUDIT_LOG,
     SRC_AZURE_RBAC,
     SRC_CONSENTING_USERS,
+    SRC_CREDENTIAL_REPORT,
     SRC_DELEGATED_GRANTS,
     SRC_DIRECTORY_ROLES,
     SRC_FEDERATED_APPS,
     SRC_FEDERATED_MI,
     SRC_GRAPH_PERMISSIONS,
     SRC_SERVICE_PRINCIPALS,
+    SRC_SIGN_IN_LOG,
     SRC_SIGNIN_ACTIVITY,
     SRC_SPONSORS,
     TenantSnapshot,
@@ -413,6 +419,59 @@ def _activity(snap: TenantSnapshot, app_id: Optional[str], created: Optional[dat
     return ActivitySection(**_read(snap, SRC_SIGNIN_ACTIVITY), last_sign_in=last, uses=uses, note=note)
 
 
+def _credential_use(snap: TenantSnapshot, sp_id: str, app: Optional[dict[str, Any]], creds: list[Credential], *,
+                    is_managed_identity: bool, is_agent_id: bool) -> CredentialUseSection:
+    """What the application signed in with. "Listed" is judged only when every place a credential can be was read, and only on
+    sign-ins older than those reads: one added while the scan ran would look like one the application does not have."""
+    if is_managed_identity:
+        return CredentialUseSection(status=NOT_APPLICABLE, note="Azure handles and rotates the credentials of a managed identity.")
+    report, log = snap.credential_report, snap.sign_in_log
+    if report is None and log is None:
+        return CredentialUseSection(status=NOT_READ, note="Neither the credential report nor the sign-in log was read in this scan.")
+    key = sp_id.lower()
+    reported, logged = (report or {}).get(key, {}), log.uses.get(key, {}) if log else {}
+    federated = None if app is None or snap.app_federated_credentials is None else snap.app_federated_credentials.get(app["id"])
+    known = {str(c.key_id).lower(): c.kind for c in creds if c.key_id}
+    known_federated = {str(f.get("id")).lower() for f in federated or []}
+    # an app of another organization, or an agent, signs in with credentials that are not all visible from here
+    whole = app is not None and not is_agent_id and all(c.key_id for c in creds)
+
+    def listed(credential: str, kind: str) -> Optional[bool]:
+        if credential in known or credential in known_federated:
+            return True
+        compared = credential in logged or snap.started_at is not None and reported[credential][1] < snap.started_at
+        if not whole or not compared or kind in (signins.FEDERATED, signins.UNKNOWN) and federated is None:
+            return None
+        return False
+
+    items = []
+    for credential in {*reported, *logged}:
+        said, use = reported.get(credential), logged.get(credential)
+        kinds = [known.get(credential), signins.FEDERATED if credential in known_federated else None, use and use.kind, said and said[0]]
+        kind = next((getattr(k, "value", k) for k in kinds if k and k != signins.UNKNOWN), signins.UNKNOWN)
+        networks = sorted(use.networks.items(), key=lambda n: (n[1].last, n[0][0] or 0, n[0][1] or ""), reverse=True) if use else []
+        items.append(CredentialUse(
+            key_id=credential, kind=kind, listed=listed(credential, kind),
+            last=max(at for at in (said and said[1], use and use.last) if at),
+            sign_ins=None if log is None else use.count if use else 0,
+            first_in_log=use.first if use else None, last_in_log=use.last if use else None,
+            networks=[NetworkUse(asn=asn, country=country, sign_ins=n.count, first=n.first, last=n.last,
+                                 addresses=list(n.latest()), address_count=n.address_count) for (asn, country), n in networks[:MAX_LISTED]],
+            # past the cap of the reading they are not told apart: one more says that there are others
+            network_count=None if log is None else len(networks) + (1 if use and use.networks_left_out else 0)))
+    items.sort(key=lambda i: i.key_id)
+    items.sort(key=lambda i: (i.listed is not False, -i.last.timestamp()))
+    return CredentialUseSection(
+        **_read(snap, *([SRC_CREDENTIAL_REPORT] if report is not None else []), *([SRC_SIGN_IN_LOG] if log else [])),
+        items=items[:MAX_LISTED], total=len(items), log_since=log.since if log else None, log_until=log.until if log else None,
+        sign_ins_without_credential=log.without_id.get(key, 0) if log else None,
+        note=_join(
+            "A credential missing here has no reported use, which does not prove that nobody used it.",
+            None if app is not None else "The credentials on the publisher's app registration are not visible from this tenant.",
+            "What an agent signs in with is on its blueprint, which is not read yet." if is_agent_id else None,
+            "Networks and addresses were not read." if log is None else None))
+
+
 def application_record(snap: TenantSnapshot, app: dict[str, Any], index: RecordIndex, has_local_sp: bool) -> IdentityRecord:
     """Record of an app registration (application object)."""
     owner_note = None if snap.owner_status_read else _OWNER_STATUS_NOT_READ
@@ -442,6 +501,7 @@ def application_record(snap: TenantSnapshot, app: dict[str, Any], index: RecordI
             None if has_local_sp else "No service principal in this tenant: it signs in to other tenants only.",
         ),
         audit_trail=_audit_trail(snap, index, app["id"]),
+        credential_use=CredentialUseSection(status=NOT_APPLICABLE, note="It signs in as its service principal: see its record."),
     )
 
 
@@ -471,6 +531,7 @@ def api_key_record(snap: TenantSnapshot, account: dict[str, Any]) -> IdentityRec
         assignments=AssignmentsSection(**na("Not applicable to resource keys: whoever holds a key uses it.")),
         audit_trail=AuditTrailSection(**na("Azure resources are created in Azure, not in Entra: its activity log is not read.")),
         activity=ActivitySection(status=NOT_READ, note="Key usage is in the account's diagnostic logs, which are not read."),
+        credential_use=CredentialUseSection(status=NOT_READ, note="Key usage is in the account's diagnostic logs, which are not read."),
     )
 
 
@@ -593,4 +654,5 @@ def service_principal_record(
         assignments=_assignments(snap, sp, sp_source, is_managed_identity=is_managed_identity, is_agent_id=is_agent_id),
         activity=_activity(snap, sp.get("appId"), parse_graph_datetime((app or {}).get("createdDateTime"))),
         audit_trail=_audit_trail(snap, index, sp_id),
+        credential_use=_credential_use(snap, sp_id, app, creds, is_managed_identity=is_managed_identity, is_agent_id=is_agent_id),
     )

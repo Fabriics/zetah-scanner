@@ -9,7 +9,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
+
+if TYPE_CHECKING:
+    from .signins import SignInLog
 
 _FRACTION = re.compile(r"(\.\d{6})\d+")
 _SHORT_OFFSET = re.compile(r"([+-])(\d:\d\d)$")  # "-8:00", as Microsoft Learn writes it in its examples
@@ -72,6 +75,8 @@ SRC_FEDERATED_MI = "GET ARM .../userAssignedIdentities/{name}/federatedIdentityC
 SRC_DIRECTORY_ROLES = "GET /v1.0/roleManagement/directory/roleAssignments"
 SRC_SIGNIN_ACTIVITY = "GET /beta/reports/servicePrincipalSignInActivities"
 SRC_AUDIT_LOG = "GET /v1.0/auditLogs/directoryAudits"
+SRC_CREDENTIAL_REPORT = "GET /beta/reports/appCredentialSignInActivities"
+SRC_SIGN_IN_LOG = "GET /beta/auditLogs/signIns"
 SRC_AZURE_RBAC = "GET ARM /subscriptions/{id}/providers/Microsoft.Authorization/roleAssignments"
 
 
@@ -200,6 +205,12 @@ class TenantSnapshot:
     # The creations and consents in the Entra audit log that name an identity of this scan, as GET /auditLogs/directoryAudits
     # returns them, reduced to what the record uses. None when the log could not be read whole.
     audit_events: Optional[list[dict[str, Any]]] = None
+    # When the scan began, before the credentials were read: a sign-in older than this can be compared with them
+    started_at: Optional[datetime] = None
+    # service principal id -> credential id -> (kind, last sign-in), from the credential report. None when not read.
+    credential_report: Optional[dict[str, dict[str, tuple[str, datetime]]]] = None
+    # The successful sign-ins of applications, added up. None when not asked for, or not read.
+    sign_in_log: Optional[SignInLog] = None
     # Rows of the sign-in report without an appId: with any, "never signed in" is not proven for anyone
     signin_nameless: int = 0
     # Reads that answered only in part (one subscription refused, the others read), by the name chains.not_read uses.

@@ -35,6 +35,14 @@ Both come with `AuditLog.Read.All`, which the scan already asked for.
 Payloads of 0.2 and 0.3 still load. The contract version stays 2, but a reader that refuses unknown fields has to learn
 the new ones.
 
+**Which credential was used, and from where.** A new section of the identity record, `credential_use`: the credentials an
+application signed in with, the last use of each, and whether the scan found that credential on the application. One that
+signed in and is not there was removed, in a rotation or by somebody who added it, used it and cleaned up. With the new
+`--sign-in-log HOURS` the scan also reads the Entra sign-in log and adds the networks and countries each credential was used
+from. It is off by default, because that log can take minutes to read. It needs Entra ID P1 and no new permission. The
+addresses, at most five for each network, are in the JSON payload, not in the PDF. Both endpoints are beta, and this reading
+has not been tried on a live tenant yet.
+
 **GitHub trusts.**
 - `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it
   (`https://token.actions.githubusercontent.com.example.net`) is now reported as what it is, a trust in someone else, high

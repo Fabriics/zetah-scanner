@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
+from .signins import SignInLog, add_sign_in
 from .snapshot import TenantSnapshot, iso_utc
 
 DEMO_TENANT_ID = "demo-tenant-0000"
@@ -324,6 +325,25 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
     kinds = {by_sp[sp]: {kind_of.get(sp, "client_app_only"): signin[by_sp[sp]]} for sp in last_seen}
     kinds[by_sp[payments]]["api_app_only"] = now - timedelta(days=2)  # the pipeline calls it
 
+    # --- which credential signed in, and from where: documentation networks and addresses --- #
+    since = now - timedelta(hours=24)
+    log = SignInLog(since=since, until=now, asked_since=since)
+
+    def signs_in(sp: str, credential: str, kind: str, address: str, asn: int, country: str, hours_ago: list[int]) -> None:
+        for h in hours_ago:
+            add_sign_in(log, {"servicePrincipalId": sp, "servicePrincipalCredentialKeyId": credential, "clientCredentialType": kind,
+                              "ipAddress": address, "autonomousSystemNumber": asn, "location": {"countryOrRegion": country}},
+                        now - timedelta(hours=h, minutes=5))
+
+    held = {sp["id"]: [(c["keyId"], kind) for o in (sp, *(a for a in apps if a["appId"] == sp["appId"]))
+                       for kind, key in (("clientSecret", "passwordCredentials"), ("certificate", "keyCredentials")) for c in o[key]]
+            for sp in sps}
+    for sp in (sp for sp in (payments, fin, backup_sp, idauto) if held[sp]):
+        signs_in(sp, *held[sp][0], "192.0.2.10", 64496, "IE", [3, 9, 15, 21])
+    # a secret nobody finds on the application any more, from a network of its own
+    signs_in(idauto, _id("cred", "added-and-removed"), "clientSecret", "198.51.100.77", 64511, "NL", [4, 5])
+    credential_report = {sp: {c: (u.kind, u.last) for c, u in uses.items()} for sp, uses in log.uses.items()}
+
     return TenantSnapshot(
         tenant_id=DEMO_TENANT_ID,
         tenant_name="Demo Corp (synthetic)",
@@ -338,6 +358,9 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
         directory_role_definitions=role_defs,
         signin_activity=signin,
         signin_kinds=kinds,
+        started_at=now,
+        credential_report=credential_report,
+        sign_in_log=log,
         audit_events=audit,
         azure_role_assignments=azure,
         warnings=[],

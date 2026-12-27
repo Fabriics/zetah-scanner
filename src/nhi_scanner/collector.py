@@ -27,6 +27,7 @@ from typing import Any, Callable, Iterable, Iterator, Optional, TypeVar
 import requests
 from requests.compat import urlsplit  # the read-only test bans urllib imports: only requests talks to the network
 
+from . import signins
 from .inventory import MICROSOFT_TENANTS
 from .models import MAX_LISTED
 from .record import ADMIN_CONSENT, AUDIT_ACTIVITIES, consenters_by_app, consenting_user
@@ -42,6 +43,7 @@ from .snapshot import (
     SRC_AUDIT_LOG,
     SRC_AZURE_RBAC,
     SRC_CONSENTING_USERS,
+    SRC_CREDENTIAL_REPORT,
     SRC_DELEGATED_GRANTS,
     SRC_AI_ACCOUNTS,
     SRC_DIRECTORY_ROLES,
@@ -50,9 +52,11 @@ from .snapshot import (
     SRC_GRAPH_PERMISSIONS,
     SRC_RESOURCE_PERMISSIONS,
     SRC_SERVICE_PRINCIPALS,
+    SRC_SIGN_IN_LOG,
     SRC_SIGNIN_ACTIVITY,
     SRC_SPONSORS,
     TenantSnapshot,
+    iso_utc,
     parse_graph_datetime,
 )
 
@@ -366,7 +370,7 @@ class _Http:
             page = self.get(url, params)
         yield from self._pages(page)
 
-    def _pages(self, page: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    def _pages(self, page: dict[str, Any], before_next: Optional[Callable[[], None]] = None) -> Iterator[dict[str, Any]]:
         seen: set[str] = set()
         while True:
             rows = page.get("value")  # an answer without it is not an empty list
@@ -379,7 +383,13 @@ class _Http:
             if not isinstance(nxt, str) or nxt in seen or len(seen) >= MAX_PAGES:
                 raise CollectionError("paging does not end: a next link repeats or the pages never stop")
             seen.add(nxt)
+            if before_next:
+                before_next()
             page = self.get(nxt)
+
+    def paged_slowly(self, url: str, params: dict[str, str], before_next: Callable[[], None]) -> Iterator[dict[str, Any]]:
+        """Like ``paged``, for a listing with a limit of its own: ``before_next`` waits, or stops the reading."""
+        yield from self._pages(self.get(url, params), before_next)
 
 
 def _now() -> datetime:
@@ -569,6 +579,7 @@ def collect(
     tenant_id: Optional[str] = None,
     include_azure_rbac: bool = True,
     progress: Callable[[str], None] = lambda _msg: None,
+    sign_in_log_hours: int = 0,
 ) -> TenantSnapshot:
     try:
         from azure.identity import DefaultAzureCredential
@@ -584,6 +595,7 @@ def collect(
     warnings: list[str] = []
     partial_reads: set[str] = set()
     read_at: dict[str, datetime] = {}
+    started_at = _now()
 
     progress("Tenant")
     try:
@@ -749,6 +761,11 @@ def collect(
     if audit_events is not None:
         read_at[SRC_AUDIT_LOG] = _now()
 
+    credential_report, sign_in_log = _read_credential_use(graph, sps, started_at, sign_in_log_hours, warnings, progress)
+    for source, read in ((SRC_CREDENTIAL_REPORT, credential_report), (SRC_SIGN_IN_LOG, sign_in_log)):
+        if read is not None:
+            read_at[source] = _now()
+
     azure: Optional[list[dict[str, Any]]] = None
     mi_fic: Optional[dict[str, list[dict[str, Any]]]] = None
     ai_accounts: Optional[list[dict[str, Any]]] = None
@@ -818,6 +835,9 @@ def collect(
         signin_unreadable=signin_unreadable,
         signin_nameless=signin_nameless,
         signin_kinds=signin_kinds,
+        started_at=started_at,
+        credential_report=credential_report,
+        sign_in_log=sign_in_log,
         audit_events=audit_events,
         azure_role_assignments=azure,
         partial_reads=partial_reads,
@@ -952,6 +972,45 @@ def _read_audit_log(graph: _Http, ids: set[str], warnings: list[str]) -> Optiona
         warnings.append("Who created each identity and who consented to it not read" + _why([exc], "AuditLog.Read.All"))
         return None
     return found
+
+
+def _read_credential_use(
+    graph: _Http, sps: list[dict[str, Any]], started_at: datetime, log_hours: int, warnings: list[str], progress: Callable[[str], None],
+) -> tuple[Optional[dict[str, dict[str, tuple[str, datetime]]]], Optional[signins.SignInLog]]:
+    """The last use of each credential and, when ``log_hours`` is not 0, the sign-ins of applications in the hours before the
+    scan began: the credentials were read after that, so one that is not among them was not there."""
+    needs = "AuditLog.Read.All and Entra ID P1"
+    progress("Last use of each credential")
+    report = None
+    try:
+        with graph.optional():
+            sp_of_app = {str(sp.get("appId")).lower(): str(sp["id"]).lower() for sp in sps}
+            report, unusable = signins.credential_report(graph.paged_large(signins.CREDENTIAL_REPORT), _now(), sp_of_app)
+        if unusable:
+            warnings.append(f"{unusable} row(s) of the credential report not used: without a credential, an application or a date that can be read")
+        if not report:
+            report = None  # as for the sign-in report: without P1 it can be empty, which proves nothing
+            warnings.append("The credential report is empty (it needs Entra ID P1 and recorded sign-ins): the last use of each credential is not known")
+    except CollectionError as exc:
+        report = None
+        warnings.append("Last use of each credential not read" + _why([exc], needs))
+
+    if not log_hours:
+        return report, None
+    progress(f"Sign-ins of applications, last {log_hours} hours")
+    with graph.optional():
+        log, failed = signins.read_sign_in_log(graph.paged_slowly, started_at, log_hours, CollectionError)
+    if log is None:
+        warnings.append("Sign-in log of applications not read" + _why([failed], needs))
+    elif failed:
+        warnings.append(f"Sign-in log of applications read only from {iso_utc(log.since)} to {iso_utc(log.until)}, not from "
+                        f"{iso_utc(log.asked_since)}" + _why([failed], needs))
+    if log and log.unplaced:
+        warnings.append(f"{log.unplaced} sign-in(s) of the log name no service principal and are not in any record")
+    if log and log.empty:
+        log = None
+        warnings.append("The sign-in log has no successful sign-in of an application (it needs Entra ID P1): that proves nothing")
+    return report, log
 
 
 def _read_app_federation(graph: _Http, apps: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:

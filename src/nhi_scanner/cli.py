@@ -23,6 +23,7 @@ from .engine import run_scan, write_payload_json
 from .models import Severity, ZetahScanPayload
 from .readiness import agent_readiness
 from .rules import RuleConfig
+from .signins import MAX_LOG_HOURS
 
 
 # The synthetic tenant lives in memory: about 20 MB per 1,000 identities, so a typo cannot ask for a terabyte.
@@ -49,6 +50,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--tenant-id", help="Entra tenant to scan (default: the credential's home tenant)")
     p.add_argument("--skip-azure-rbac", action="store_true", help="do not read Azure RBAC role assignments")
     p.add_argument("--dormant-days", type=int, default=90, help="inactivity threshold for dormancy rules (default 90)")
+    p.add_argument("--sign-in-log", type=int, default=0, metavar="HOURS",
+                   help="also read which credential each application signed in with, and from which networks, in the last HOURS "
+                        "(up to 720; needs Entra ID P1). Off by default: it can take up to 15 minutes")
     p.add_argument("--json", metavar="PATH", type=Path, help="write the validated ZetahScanPayload to PATH")
     p.add_argument("--pdf", metavar="PATH", type=Path, help="write the executive PDF report to PATH")
     p.add_argument("--from-json", metavar="PATH", type=Path,
@@ -93,6 +97,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         err.print("[red]✗ --dormant-days must be between 1 and 3650[/]")
         return 1
 
+    if not 0 <= args.sign_in_log <= MAX_LOG_HOURS or args.sign_in_log and (args.demo or args.from_json):
+        err.print(f"[red]✗ --sign-in-log needs a live scan and between 1 and {MAX_LOG_HOURS} hours[/]")
+        return 1
+
     if args.demo_size is not None and (not args.demo or not 1 <= args.demo_size <= MAX_DEMO_SIZE):
         err.print(f"[red]✗ --demo-size needs --demo and between 1 and {MAX_DEMO_SIZE:,} identities[/]")
         return 1
@@ -125,6 +133,7 @@ def main(argv: Optional[list[str]] = None) -> int:
                     snap = collect(
                         tenant_id=args.tenant_id,
                         include_azure_rbac=not args.skip_azure_rbac,
+                        sign_in_log_hours=args.sign_in_log,
                         progress=lambda msg: status.update(f"[bold magenta]Collecting: {msg}…[/]"),
                     )
                 except ClientAuthenticationError:

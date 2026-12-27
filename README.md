@@ -78,7 +78,7 @@ Microsoft Graph **read** permissions for the scanning identity (application or d
 | `Application.Read.All` | app registrations, service principals, their credentials (secrets, certificates and federated credentials), owners, descriptions and notes, the users, groups and apps assigned to each app, and the application permissions granted on Microsoft Graph, Exchange Online and SharePoint Online |
 | `Directory.Read.All` | directory objects, the delegated permissions consented to each app (`oauth2PermissionGrants`), and the name and account status of the users with a consent of their own |
 | `RoleManagement.Read.Directory` | Entra roles held by service principals, and by users who consented to an app |
-| `AuditLog.Read.All` | from the Entra audit log, who created each identity and who consented to it; and, with Entra ID P1, the last sign-in of each service principal (dormancy rules; they are skipped when the report is unavailable or empty) |
+| `AuditLog.Read.All` | from the Entra audit log, who created each identity and who consented to it; and, with Entra ID P1, the last sign-in of each service principal (dormancy rules; they are skipped when the report is unavailable or empty), the last use of each credential and, with `--sign-in-log`, the sign-ins of each application |
 | `AgentIdentity.Read.All` | Entra Agent ID agent identities |
 
 Plus Azure `Reader` at root or management-group scope for the Azure RBAC rules, for the federated credentials
@@ -95,6 +95,7 @@ affected rules are skipped, never guessed.
 | `--json PATH` | write the validated JSON payload. It holds names and sign-in names of people in your tenant: owners, sponsors, users assigned to an app or with a consent of their own and, from the audit log, who created an identity or consented to it |
 | `--from-json PATH` | load a saved JSON payload instead of scanning, for example to write its PDF again |
 | `--skip-azure-rbac` | Entra only |
+| `--sign-in-log HOURS` | also read, from the Entra sign-in log of the last HOURS (up to 720), which credential each application signed in with and from which networks. Off by default: Microsoft allows few requests to that log, and reading it can take up to 15 minutes |
 | `--dormant-days N` | dormancy threshold (default 90) |
 | `--fail-on SEVERITY` | exit code 2 if a finding at or above SEVERITY exists (CI gating) |
 
@@ -191,6 +192,7 @@ Findings are the judgment; the identity record is the fact. Every identity in th
 | `directory_roles` | Entra roles assigned directly, with their scope |
 | `azure_roles` | Azure RBAC roles, with their scope |
 | `activity` | last sign-in, and the last one of each kind (`uses`): for a signed-in user or by the app itself, as the client that asks for access or as the API that is called. A date does not prove that the sign-in succeeded |
+| `credential_use` | the credentials the application signed in with, by key ID, with the last use of each (at most 100 listed, all counted), and `listed`: whether the scan found that credential on the application, or null when it could not tell. With `--sign-in-log`, also the networks and countries each was used from, with a few addresses: from that log only the sign-ins that succeeded are taken |
 | `assignments` | users, groups and apps assigned to the app (at most 100 listed, all counted), since when, and whether an assignment is required at all: when it is not, others can sign in too. Members of groups are not listed |
 | `audit_trail` | who created the identity and who consented to it, as an administrator or for themselves, with the date (at most 20 events listed, all counted). Entra keeps its audit log for up to 30 days, or 7 without Entra ID P1: what happened before is not there, and neither are the permissions granted directly, without a consent. Who created an identity is not always who answers for it |
 
@@ -225,6 +227,14 @@ what the section does not cover yet. The record is new in contract version 2
   identities, so identity counts are higher than the number of applications.
 - Dormancy uses sign-in activity per application, not per credential. That activity includes the use of the app as a
   resource and sign-ins that did not complete, so an identity with activity may still hold credentials nobody uses.
+- `credential_use` needs Entra ID P1 and rests on two Microsoft Graph endpoints that are still in beta: they can change without
+  notice, and this reading was tested on synthetic answers, not yet on a live tenant. Entra keeps the sign-in log for 30 days,
+  and only 7 of them may be there soon after a tenant moves to P1. Some sign-ins of Microsoft's own apps are not in it.
+  When the log is long, the scan reads the latest sign-ins first and says how far back it got. A credential that is not in this
+  section had no use reported: it is not proof that nobody uses it. The date of the last use comes from a Microsoft report,
+  which does not say whether that sign-in succeeded: only the ones counted from the log certainly did.
+- `listed: false` means that an application signed in with a credential the scan did not find on it. A credential replaced
+  in a normal rotation looks the same: one scan alone cannot tell them apart, so it raises no finding.
 - A sign-in date that cannot be read, or that cannot be right (more than a day earlier than the application or later
   than the scan), never counts as "never used" or as dormant. A warning counts these applications and names the first
   five; the record of each identity says it.
