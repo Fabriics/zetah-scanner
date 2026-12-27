@@ -228,8 +228,8 @@ what the section does not cover yet. The record is new in contract version 2
   A 403 means "not readable", not "not there". The calls follow Microsoft's documentation and were not all tried on a live
   tenant. An id in an unexpected shape leaves the proof without a call. Repeat a call only if its
   address begins with exactly `https://graph.microsoft.com/` or `https://management.azure.com/`, slash included: `az rest` can give
-  your token to an address that only looks like them. The PDF leaves out any other address; the JSON of a scan somebody else gave
-  you shows what is in the file.
+  your token to an address that only looks like them. The PDF writes no call to any other address. The rest of a report
+  made from a file somebody else gave you, and the JSON itself, say what is in that file: do not follow an address found there.
 - Identities outside Microsoft (GitHub, AWS, MCP servers, other LLM provider keys) are not covered yet.
 - AI agents that are not Entra Agent ID objects are found with heuristics. Generic names such as "agent"
   or "bot" count only next to an AI term, so unlabelled agents may be missing.

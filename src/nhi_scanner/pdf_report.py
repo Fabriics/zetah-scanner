@@ -55,6 +55,7 @@ from .models import (
     ZetahScanPayload,
 )
 from .readiness import agent_readiness
+from .recheck import EXPECT, PERMISSIONS
 from .commands import _command_part, is_safe_held, looks_held, quiet, safe_remediation
 from .rules import RULES, Rule, RuleConfig, audience_not_read
 from .snapshot import OTHER_TENANTS, SIGN_INS_NAMELESS, creation_date, partial_reads, sign_in_doubt
@@ -438,9 +439,12 @@ def _recheck_line(value: Any) -> str:
     if (not isinstance(value, dict) or value.get("method") != "GET" or not isinstance(value.get("url"), str)
             or not _RECHECK_URL.fullmatch(value["url"])):
         return ""
-    expect = value.get("expect")
-    return (f"check it again with GET {value['url']}" + (f" (look for: {expect})" if isinstance(expect, str) else "")
-            + f", with {value.get('permission')}")
+    expect, permission = value.get("expect"), value.get("permission")
+    # these are part of the sentence: another text in their place could name another address, in the voice of the scanner
+    if (not isinstance(permission, str) or permission not in PERMISSIONS
+            or expect is not None and not (isinstance(expect, str) and EXPECT.fullmatch(expect))):
+        return ""
+    return f"check it again with GET {value['url']}" + (f" (look for: {expect})" if expect else "") + f", with {permission}"
 
 
 def _with_calls(value: Any) -> Any:

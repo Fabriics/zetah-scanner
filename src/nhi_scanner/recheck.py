@@ -30,6 +30,9 @@ READ_APPS = "Application.Read.All"
 READ_ROLES = "RoleManagement.Read.Directory"
 READ_AZURE_ROLES = "Azure Reader (Microsoft.Authorization/roleAssignments/read)"
 READ_AZURE_IDENTITIES = "Azure Reader (Microsoft.ManagedIdentity/userAssignedIdentities/federatedIdentityCredentials/read)"
+PERMISSIONS = frozenset({READ_APPS, READ_ROLES, READ_AZURE_ROLES, READ_AZURE_IDENTITIES})
+# every form of what to look for that this module writes: the report repeats no other text from a file
+EXPECT = re.compile(rf"(?:appRoleId is|principalId is|an owner whose id is|the credential whose id is) {_ID.pattern}")
 
 
 @dataclass(frozen=True)
