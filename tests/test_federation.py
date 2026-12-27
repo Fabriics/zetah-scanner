@@ -3,12 +3,15 @@
 from datetime import datetime, timezone
 
 import pytest
+from pypdf import PdfReader
 
 from src.nhi_scanner import collector
+from src.nhi_scanner.commands import safe_remediation
 from src.nhi_scanner.demo import build_demo_snapshot
 from src.nhi_scanner.engine import run_scan
 from src.nhi_scanner.models import EntityType, SectionStatus, Severity
-from src.nhi_scanner.rules import github_subject_risk
+from src.nhi_scanner.pdf_report import write_pdf_report
+from src.nhi_scanner.rules import github_subject_risk, imitates_github, is_github_issuer
 
 from test_collector import _backend
 
@@ -122,3 +125,126 @@ def test_unreadable_app_trusts_are_a_warning(monkeypatch):
     snap = collector.collect()
     assert snap.app_federated_credentials is None
     assert any("Federated credentials of app registrations not read" in w for w in snap.warnings)
+
+
+GH = "https://token.actions.githubusercontent.com"
+
+
+@pytest.mark.parametrize("issuer, github, imitation", [
+    (GH, True, False),
+    (f"{GH}/contoso", True, False),  # an enterprise's own issuer
+    (f"{GH}/", True, False),
+    (f"{GH}.attacker.example", False, True),
+    (f"{GH}.attacker.example/contoso", False, True),
+    (f"{GH}@attacker.example", False, True),
+    (f"{GH}:443@attacker.example/", False, True),
+    (f"{GH}\\@attacker.example", False, True),
+    (f"{GH}-ci.example", False, True),
+    (f"{GH}\n", True, False), (f"{GH}?x=1", True, False),  # GitHub's host, oddly written: shown with a doubt, never left out
+    ("https://token.actions.octocorp.ghe.com", True, False),  # enterprise with data residency
+    ("https://token.actions.octocorp.ghe.com/octocorp", True, False),
+    ("https://token.actions.octocorp.ghe.com.attacker.example", False, True),
+    (f"{GH}:443", True, False), (f"{GH}:443/", True, False), (f"{GH}.", True, False), (f"{GH}.:443", True, False),
+    (f"{GH}@", True, False),  # names no host at all, but nothing else either
+    ("https://token.actions.a.b.ghe.com", False, False),
+    ("https://token.actions.githubu\u017fercontent.com", False, False),  # a long s is not an s
+    (f"{GH.upper().replace('HTTPS', 'https')}.attacker.example", False, True),
+    ("http://token.actions.githubusercontent.com", False, False),
+    ("https://oidc.prod-aks.azure.com/x", False, False),
+    ("", False, False), (None, False, False), (7, False, False), (["x"], False, False),
+])
+def test_only_githubs_own_host_is_github(issuer, github, imitation):
+    assert (is_github_issuer(issuer), imitates_github(issuer)) == (github, imitation)
+
+
+def _with_issuer(issuer, subject="repo:demo-corp/payments:ref:refs/heads/main", name="payments-api"):
+    snap = build_demo_snapshot(NOW)
+    app = next(a for a in snap.applications if a["displayName"] == name)
+    snap.app_federated_credentials[app["id"]] = [
+        {"id": "fic-x", "name": "github", "issuer": issuer, "subject": subject, "audiences": ["api://AzureADTokenExchange"]}]
+    app["passwordCredentials"] = []  # GitHub is the only door left
+    return run_scan(snap, now=NOW)
+
+
+def test_an_issuer_that_imitates_github_is_reported_even_on_the_main_branch():
+    assert finding(_with_issuer(GH), "payments-api") is None  # GitHub, bound to main: fine
+    f = finding(_with_issuer(f"{GH}.attacker.example"), "payments-api")
+    assert f.severity is Severity.HIGH and "imitate GitHub" in f.title and "attacker.example" in f.description
+    privileged = finding(_with_issuer(f"{GH}.attacker.example", name="ci-deploy-pipeline"), "ci-deploy-pipeline")
+    assert privileged.severity is Severity.CRITICAL
+    assert "GitHub Actions can sign in" not in f.title  # it is not GitHub that signs in
+    assert "federated-credential delete" in f.remediation_cli and "update" not in f.remediation_cli
+    assert all(line.startswith("#") for line in f.remediation_cli.splitlines())
+
+
+def test_the_owner_of_a_long_imitation_is_not_cut_away():
+    f = finding(_with_issuer(f"{GH}.{'a' * 60}.{'b' * 60}.evil.example"), "payments-api")
+    assert ".evil.example'" in f.description
+
+
+def test_the_pdf_does_not_advise_to_bind_an_imitation(tmp_path):
+    p = _with_issuer(f"{GH}.attacker.example")
+    p = p.model_copy(update={"findings": [finding(p, "payments-api")]})
+    text = " ".join(" ".join(x.extract_text() for x in PdfReader(str(write_pdf_report(p, tmp_path / "r.pdf"))).pages).split())
+    assert "emove a trust in an issuer that is not GitHub's" in text
+
+
+def test_an_imitation_on_a_managed_identity_is_removed_there():
+    snap = build_demo_snapshot(NOW)
+    sid = next(s["id"] for s in snap.service_principals if s["displayName"] == "id-foundry-research-agent")
+    snap.mi_federated_credentials[sid][0]["issuer"] = f"{GH}.attacker.example"
+    fix = finding(run_scan(snap, now=NOW), "id-foundry-research-agent").remediation_cli
+    assert "# az identity federated-credential delete --name" in fix and "Azure activity log" in fix
+    assert "--resource-group rg-ai --subscription 00000000-0000-4000-8000-0000000000a1" in fix
+
+
+@pytest.mark.parametrize("written, copied", [
+    ("https://token.actions.octocorp.ghe.com/octocorp", "https://token.actions.<ENTERPRISE>.ghe.com/<ENTERPRISE>"),
+    (f"{GH}:443/contoso/", f"{GH}/<ENTERPRISE>"), (f"{GH}.", GH), (f"{GH}?x='; id; '", GH), (f"{GH}/'; id; '", f"{GH}/<ENTERPRISE>"),
+    (f"{GH}/", GH), ("HTTPS://Token.Actions.GitHubUserContent.com", GH)])
+def test_the_replacement_of_a_flexible_credential_keeps_its_issuer_well_written(written, copied):
+    assert f'"issuer":"{copied}"' in finding(_with_issuer(written, None), "payments-api").remediation_cli
+
+
+@pytest.mark.parametrize("issuer, rewritten", [
+    ("https://token.actions.evil.ghe.com", "https://token.actions.<ENTERPRISE>.ghe.com"), (f"{GH}/evil", f"{GH}/<ENTERPRISE>"), (GH, None)])
+def test_a_narrower_subject_does_not_leave_somebody_elses_enterprise_trusted(issuer, rewritten):
+    # an update keeps the issuer it does not name, and on their own ghe.com anybody can have a repository with your names
+    snap = build_demo_snapshot(NOW)
+    sid = next(s["id"] for s in snap.service_principals if s["displayName"] == "id-foundry-research-agent")
+    snap.mi_federated_credentials[sid][0] |= {"issuer": issuer, "subject": "repo:demo-corp/x:pull_request"}
+    app = finding(_with_issuer(issuer, "repo:demo-corp/payments:pull_request"), "payments-api").remediation_cli
+    identity = finding(run_scan(snap, now=NOW), "id-foundry-research-agent").remediation_cli
+    assert (f'"issuer":"{rewritten}"' in app and f'--issuer "{rewritten}"' in identity) if rewritten else "issuer" not in app + identity
+    for fix in (app, identity):
+        assert "evil" not in fix and "blocked" not in fix and ("# ENTERPRISE is the name of your own" in fix) is bool(rewritten)
+        assert safe_remediation(fix) == fix
+
+
+def _chains(issuer, subject="repo:demo-corp/infra:pull_request"):
+    p = _with_issuer(issuer, subject, "ci-deploy-pipeline")
+    return {f.rule_id: f for f in p.findings if f.rule_id.startswith("NHI-CHAIN") and f.entity_name == "ci-deploy-pipeline"}
+
+
+@pytest.mark.parametrize("odd", [f"{GH}/", GH.replace("https", "HTTPS"), GH.replace("token", "Token"), f"{GH}/a/../b", f"{GH}:443", f"{GH}."])
+def test_an_issuer_not_written_as_github_writes_it_makes_the_chain_only_possible(odd):
+    exact, doubtful = _chains(GH), _chains(odd)
+    assert exact and exact.keys() == doubtful.keys()
+    for rule_id, f in exact.items():
+        assert f.evidence["proven"] is True and doubtful[rule_id].evidence["proven"] is False
+        assert "not written as GitHub" in str(doubtful[rule_id].evidence["steps"][0])
+        assert doubtful[rule_id].severity.rank < f.severity.rank
+    assert "Entra may refuse the token" in finding(
+        _with_issuer(odd, "repo:demo-corp/infra:pull_request", "ci-deploy-pipeline"), "ci-deploy-pipeline").description
+
+
+@pytest.mark.parametrize("subject", ["repo:demo-corp/infra:pull_request", "repo:demo-corp/infra:ref:refs/heads/main", None])
+def test_an_imitation_is_a_door_of_its_own_and_loses_no_chain(subject):
+    github, fake = _chains(GH), _chains(f"{GH}.attacker.example", subject)
+    assert github and github.keys() == fake.keys()
+    for rule_id, f in fake.items():
+        assert f.evidence["door"] == "foreign_issuer" and f.evidence["proven"] is True
+        assert "First remove the trust that opens this chain" in f.remediation_cli.splitlines()[0]
+        assert "First remove" not in github[rule_id].remediation_cli
+        assert f.severity is github[rule_id].severity and "GitHub Actions" not in f.title
+        assert "attacker.example" in f.evidence["steps"][0]["text"]

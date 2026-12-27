@@ -207,6 +207,41 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
         consent(nimbus, msgraph, "openid offline_access User.Read Mail.Read Mail.Send", "it-admin@demo-corp.example"),
     ]
 
+    # --- who is assigned to each app --------------------------------------- #
+    def assigned(name: str, kind: str = "User", days_ago: int = 200) -> dict[str, Any]:
+        return {"principalId": _id(kind.lower(), name), "principalType": kind, "principalDisplayName": name,
+                "createdDateTime": ago(days_ago)}
+
+    assignments: dict[str, list[dict[str, Any]]] = {sp["id"]: [] for sp in sps if sp["servicePrincipalType"] != "ManagedIdentity"
+                                                    and sp["id"] not in (msgraph, arm, sharepoint)}
+    assignments[helpdesk] = [assigned("All Employees", "Group", 118), assigned("IT Operations", "Group", 120)]
+    assignments[payments] = [assigned("Payments Team", "Group", 480), assigned("Paula Payments", days_ago=470),
+                             {**assigned("ci-deploy-pipeline", "ServicePrincipal", 300), "principalId": ci}]
+    assignments[nimbus] = [assigned("Carla Finance", days_ago=17), assigned("Sam Sales", days_ago=24)]
+    assignments[exo] = [{**assigned("Acme Cloud Backup", "ServicePrincipal", 150), "principalId": backup}]
+    for sp in sps:
+        if sp["servicePrincipalType"] != "ManagedIdentity":
+            sp["appRoleAssignmentRequired"] = sp["id"] in (payments, procurement)
+
+    # --- the audit log: who created what, and who consented, in the last 30 days --- #
+    def logged(activity: str, target: str, user: str, days_ago: int, as_admin: Optional[bool] = None) -> dict[str, Any]:
+        upn = f"{user}@demo-corp.example"
+        said = [] if as_admin is None else [{"displayName": "ConsentContext.IsAdminConsent", "newValue": f'"{as_admin}"'}]
+        return {"id": _id("audit", activity, target, user), "activityDisplayName": activity, "activityDateTime": ago(days_ago),
+                "initiatedBy": {"user": {"id": _id("user", upn), "userPrincipalName": upn, "displayName": None}, "app": {}},
+                "targetResources": [{"id": target, "type": "ServicePrincipal", "modifiedProperties": said}]}
+
+    audit = [
+        # nobody answers for this agent, but the log still says who made it
+        logged("Add service principal", outreach, "sales-lead", 12),
+        logged("Add service principal", procurement, "procurement-lead", 20),
+        logged("Add service principal", nimbus, "sales-lead", 25),
+        logged("Consent to application", nimbus, "sales-lead", 25, False),
+        logged("Consent to application", nimbus, "cfo", 18, False),
+        logged("Consent to application", nimbus, "pm", 16, False),
+        logged("Consent to application", nimbus, "it-admin", 9, True),
+    ]
+
     # --- federated credentials (workload identity federation) ------------- #
     github = "https://token.actions.githubusercontent.com"
 
@@ -284,6 +319,10 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
     last_seen = {ci: 0, hr: 240, fin: 1, helpdesk: 3, idauto: 2, payments: 0, spmig: 4, backup: 0, backup_sp: 6, exo: 0,
                  nimbus: 0, mi_func: 0, mi_aks: 0, mi_agent: 1}
     signin = {by_sp[sp]: now - timedelta(days=d, hours=3) for sp, d in last_seen.items()}
+    # people use these through a sign-in of their own; every other one signs in by itself
+    kind_of = {helpdesk: "client_for_users", nimbus: "client_for_users", payments: "client_for_users", exo: "api_for_users"}
+    kinds = {by_sp[sp]: {kind_of.get(sp, "client_app_only"): signin[by_sp[sp]]} for sp in last_seen}
+    kinds[by_sp[payments]]["api_app_only"] = now - timedelta(days=2)  # the pipeline calls it
 
     return TenantSnapshot(
         tenant_id=DEMO_TENANT_ID,
@@ -298,14 +337,19 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
         directory_role_assignments=dir_assignments,
         directory_role_definitions=role_defs,
         signin_activity=signin,
+        signin_kinds=kinds,
+        audit_events=audit,
         azure_role_assignments=azure,
         warnings=[],
         delegated_permission_grants=delegated,
         consenting_user_roles={_id("user", "it-admin@demo-corp.example"): [
             {"id": _id("dra", "it-admin"), "principalId": _id("user", "it-admin@demo-corp.example"),
              "roleDefinitionId": "62e90394-69f5-4237-9190-012177145e10", "directoryScopeId": "/"}]},
-        consenting_users={_id("user", "it-admin@demo-corp.example"): {
-            "userPrincipalName": "it-admin@demo-corp.example", "accountEnabled": True}},
+        consenting_users={_id("user", f"{u}@demo-corp.example"): {
+            "userPrincipalName": f"{u}@demo-corp.example", "displayName": name, "accountEnabled": on}
+            for u, name, on in (("it-admin", "Ivan Admin", True), ("sales-lead", "Sam Sales", True),
+                                ("cfo", "Carla Finance", True), ("pm", "Piero Product", False))},
+        app_assignments=assignments,
         app_federated_credentials=app_fic,
         mi_federated_credentials=mi_fic,
         ai_accounts=ai_accounts,
@@ -490,5 +534,26 @@ def build_scale_snapshot(identities: int, seed: int = 7, now: Optional[datetime]
         if r < 0.85:
             days = rnd.randint(0, 30) if r < 0.7 else rnd.randint(91, 900)
             snap.signin_activity[by_id[sid]] = now - timedelta(days=days)
+            snap.signin_kinds[by_id[sid]] = {"client_app_only": now - timedelta(days=days)}
+    # who is assigned: a team or a few people on most apps, the whole company one by one on a few of them. Its own
+    # random source, so that the rest of the tenant stays the one of earlier versions.
+    pick = random.Random(seed + 1)
+    for n, sid in enumerate(sp_ids + ext_ids + agent_ids):
+        count = 150 if n % 500 == 0 else 20 + n % 3 if n % 97 == 0 else pick.choice([0, 0, 1, 2, 3])
+        snap.app_assignments[sid] = [
+            {"principalId": _id("user", users[(n + k) % len(users)], str(k // len(users))), "principalType": "User",
+             "principalDisplayName": users[(n + k) % len(users)].split("@")[0], "createdDateTime": ts(-pick.randint(1, 900))}
+            for k in range(count)]
+    for sp in snap.service_principals:
+        if sp.get("servicePrincipalType") != "ManagedIdentity":
+            sp.setdefault("appRoleAssignmentRequired", False)
+    # the audit log: one app in twenty is younger than the log, and some of them were consented to by many people
+    for n, sid in enumerate((sp_ids + ext_ids + agent_ids)[::20]):
+        for k, activity in enumerate(["Add service principal"] + ["Consent to application"] * (60 if n % 50 == 0 else n % 3)):
+            who = users[(n + k) % len(users)]
+            snap.audit_events.append({
+                "id": _id("audit", sid, str(k)), "activityDisplayName": activity, "activityDateTime": ts(-1 - (n + k) % 28),
+                "initiatedBy": {"user": {"id": _id("user", who), "userPrincipalName": who, "displayName": None}, "app": {}},
+                "targetResources": [{"id": sid, "type": "ServicePrincipal", "modifiedProperties": []}]})
     snap.tenant_name = f"Demo Corp at scale ({identities:,} identities, synthetic)"
     return snap

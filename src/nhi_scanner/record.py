@@ -8,14 +8,23 @@ that could not be read is marked ``not_read`` instead of looking empty.
 
 from __future__ import annotations
 
-from collections import defaultdict
+import re
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Optional
+from typing import Any, Container, Optional
 
 from .models import (
+    MAX_AUDIT_EVENTS,
+    MAX_LISTED,
     Accountable,
     AccountableObjectType,
     ActivitySection,
+    Actor,
+    AssignedPrincipal,
+    AssignmentsSection,
+    AuditAction,
+    AuditEvent,
+    AuditTrailSection,
     AzureRole,
     AzureRolesSection,
     Credential,
@@ -30,15 +39,22 @@ from .models import (
     GraphPermissionsSection,
     IdentityRecord,
     OwnersSection,
+    Person,
+    PrincipalType,
     ProfileSection,
     SectionStatus,
+    SignInKind,
+    SignInUse,
     SponsorsSection,
 )
 from .snapshot import (
     SRC_AGENT_IDENTITIES,
     SRC_AI_ACCOUNTS,
     SRC_APPLICATIONS,
+    SRC_ASSIGNMENTS,
+    SRC_AUDIT_LOG,
     SRC_AZURE_RBAC,
+    SRC_CONSENTING_USERS,
     SRC_DELEGATED_GRANTS,
     SRC_DIRECTORY_ROLES,
     SRC_FEDERATED_APPS,
@@ -49,6 +65,7 @@ from .snapshot import (
     SRC_SPONSORS,
     TenantSnapshot,
     credential_metadata,
+    creation_date,
     parse_graph_datetime,
     sign_in_doubt,
 )
@@ -61,6 +78,13 @@ _ON_SERVICE_PRINCIPAL = "Permissions and roles are granted to the service princi
 _OWNER_STATUS_NOT_READ = "Owner account status was not read in this scan."
 _PROFILE_PARTIAL = "Description and notes were not read in this scan."
 
+# The activities of the Entra audit log the record uses -> what they say, and the type of the object they are about. Entra logs
+# an agent identity as a service principal, and its blueprint as an application.
+AUDIT_ACTIVITIES = {"Add application": (AuditAction.CREATED, "Application"),
+                    "Add service principal": (AuditAction.CREATED, "ServicePrincipal"),
+                    "Consent to application": (AuditAction.CONSENTED, "ServicePrincipal")}
+ADMIN_CONSENT = "ConsentContext.IsAdminConsent"
+
 
 @dataclass
 class RecordIndex:
@@ -68,8 +92,31 @@ class RecordIndex:
 
     graph_permissions: dict[str, list[GraphPermission]] = field(default_factory=dict)
     delegated_permissions: dict[str, list[DelegatedPermission]] = field(default_factory=dict)
+    # client app -> ids of the users who consented for themselves, the ones to name first
+    consenters: dict[str, list[str]] = field(default_factory=dict)
     directory_roles: dict[str, list[DirectoryRole]] = field(default_factory=dict)
     azure_roles: dict[str, list[AzureRole]] = field(default_factory=dict)
+    # object id -> what the audit log says about it, and how many of its events could not be used
+    audit: dict[str, list[AuditEvent]] = field(default_factory=dict)
+    audit_unusable: Counter[str] = field(default_factory=Counter)
+
+
+def consenting_user(grant: dict[str, Any]) -> Optional[str]:
+    """The user a consent is for, when it is not for everyone."""
+    user = grant.get("principalId")
+    return user if grant.get("consentType") != "AllPrincipals" and isinstance(user, str) and user.strip() else None
+
+
+def consenters_by_app(snap_grants: Optional[list[dict[str, Any]]], with_role: Container[str]) -> dict[str, list[str]]:
+    """Client app -> the users with a consent of their own: those who hold an Entra role first, then by id, so that a
+    list cut at MAX_LISTED keeps the ones that matter most and is the same at every scan."""
+    found: dict[str, set[str]] = defaultdict(set)
+    for g in snap_grants or []:
+        # a grant without a scope gives nothing: it is not counted among the permissions either
+        client, user, scope = g.get("clientId"), consenting_user(g), g.get("scope")
+        if user and isinstance(client, str) and isinstance(scope, str) and scope.split():
+            found[client].add(user)
+    return {client: sorted(users, key=lambda u: (u not in with_role, u)) for client, users in found.items()}
 
 
 def build_index(snap: TenantSnapshot) -> RecordIndex:
@@ -86,8 +133,8 @@ def build_index(snap: TenantSnapshot) -> RecordIndex:
             entry = consents[g["clientId"]].setdefault((g["resourceId"], scope), [False, set()])
             if g.get("consentType") == "AllPrincipals":
                 entry[0] = True
-            elif g.get("principalId"):
-                entry[1].add(g["principalId"])
+            elif user := consenting_user(g):
+                entry[1].add(user)
     names = {sp["id"]: sp.get("displayName") or sp["id"] for sp in snap.service_principals}
     delegated = {
         client: [
@@ -116,9 +163,13 @@ def build_index(snap: TenantSnapshot) -> RecordIndex:
     def ordered(d: dict[str, list[Any]], key: Any) -> dict[str, list[Any]]:
         return {k: sorted(v, key=key) for k, v in d.items()}
 
+    audit, audit_unusable = _audit_index(snap)
     return RecordIndex(
+        audit=audit,
+        audit_unusable=audit_unusable,
         graph_permissions=ordered(perms, lambda p: (p.permission, p.assignment_id)),
         delegated_permissions=ordered(delegated, lambda d: (d.resource, d.scope.lower())),
+        consenters=consenters_by_app(snap.delegated_permission_grants, snap.consenting_user_roles or {}),
         directory_roles=ordered(roles, lambda r: (r.role, r.directory_scope, r.assignment_id)),
         azure_roles=ordered(azure, lambda r: (r.scope, r.role, r.assignment_id)),
     )
@@ -175,6 +226,170 @@ def _app_federation(snap: TenantSnapshot, app: dict[str, Any]) -> FederatedCrede
                                        items=_federated(snap.app_federated_credentials.get(app["id"], []), "application"))
 
 
+def _text(value: Any) -> Optional[str]:
+    """A name as Graph should return it: one value of another type, or half an emoji, must not stop the scan."""
+    return re.sub("[\ud800-\udfff]", "\ufffd", value) if isinstance(value, str) else None
+
+
+def _user_consents(snap: TenantSnapshot, users: list[str]) -> tuple[dict[str, Any], Optional[str]]:
+    """The people with a consent of their own, and what is missing from their names."""
+    listed = users[:MAX_LISTED]
+    people = []
+    for uid in listed:
+        u = snap.consenting_users.get(uid) or {}
+        enabled = u.get("accountEnabled")
+        people.append(Person(object_id=uid, user_principal_name=_text(u.get("userPrincipalName")),
+                             display_name=_text(u.get("displayName")), account_enabled=enabled if isinstance(enabled, bool) else None))
+    nameless = sum(not (p.user_principal_name or p.display_name) for p in people)
+    cut = len(users) > MAX_LISTED
+    note = _join(
+        f"The first {MAX_LISTED} of {len(users)} consenting users are listed." if cut else None,
+        "Entra roles were not read: an administrator may be among those left out." if cut and snap.consenting_user_roles is None else None,
+        f"{nameless} of them could not be named: not read, hidden from this account, or no longer in the tenant." if nameless else None,
+    )
+    return {"user_consents": people, "user_consent_count": len(users)}, note
+
+
+_ASSIGNMENT_NOTE = {
+    True: "Only those assigned can sign in, and Global Administrators.",
+    False: "The app does not require an assignment: any user of the tenant, guests included, can sign in to it, listed or not.",
+    None: "Whether the app requires an assignment was not read: others may be able to sign in.",
+}
+_DISABLED_NOTE = "This app is disabled: nobody can sign in to it, assigned or not, until it is enabled again."
+_AGENT_NOTE = "This agent does not require an assignment: others may be able to use it, listed or not."
+_PRINCIPAL_TYPES = {"user": PrincipalType.USER, "group": PrincipalType.GROUP, "serviceprincipal": PrincipalType.SERVICE_PRINCIPAL}
+_LIST_ORDER = [PrincipalType.GROUP, PrincipalType.USER, PrincipalType.SERVICE_PRINCIPAL, PrincipalType.OTHER]
+_KEPT_PER_TYPE = 10
+
+
+def _listed(items: list[AssignedPrincipal]) -> list[AssignedPrincipal]:
+    """At most MAX_LISTED of ``items``, in their order, with some of every type: a hundred groups hide no user."""
+    if len(items) <= MAX_LISTED:
+        return items
+    rank: Counter[PrincipalType] = Counter()
+    first, rest = [], []
+    for i, p in enumerate(items):
+        rank[p.object_type] += 1
+        (first if rank[p.object_type] <= _KEPT_PER_TYPE else rest).append(i)
+    return [items[i] for i in sorted((first + rest)[:MAX_LISTED])]
+
+
+def _assignments(snap: TenantSnapshot, sp: dict[str, Any], sp_source: str, *, is_managed_identity: bool,
+                 is_agent_id: bool) -> AssignmentsSection:
+    if is_managed_identity:
+        return AssignmentsSection(status=NOT_APPLICABLE, note="A managed identity is used by the Azure resource it is bound to, "
+                                                              "not by people.")
+    rows = (snap.app_assignments or {}).get(sp["id"])
+    if rows is None:
+        return AssignmentsSection(status=NOT_READ, note="Who is assigned to this app could not be read.")
+    found: dict[str, AssignedPrincipal] = {}
+    unusable = 0
+    for a in rows:  # one principal can hold several roles of the app
+        pid = a.get("principalId")
+        if not isinstance(pid, str) or not pid.strip():
+            unusable += 1
+            continue
+        at = parse_graph_datetime(a.get("createdDateTime"))
+        known = found.get(pid)
+        if known is None:
+            found[pid] = AssignedPrincipal(
+                object_id=pid, object_type=_PRINCIPAL_TYPES.get(str(a.get("principalType")).lower(), PrincipalType.OTHER),
+                display_name=_text(a.get("principalDisplayName")), assigned_at=at)
+        elif at and (known.assigned_at is None or at < known.assigned_at):
+            known.assigned_at = at
+    items = sorted(found.values(), key=lambda p: (_LIST_ORDER.index(p.object_type), (p.display_name or "").lower(), p.object_id))
+    count = Counter(p.object_type for p in items)
+    counted = bool(items) or not unusable  # rows that name nobody are not zero people
+    required = sp.get("appRoleAssignmentRequired")
+    required = required if isinstance(required, bool) else None
+    return AssignmentsSection(
+        **_read(snap, SRC_ASSIGNMENTS, sp_source), items=_listed(items),  # the directory says whether an assignment is required
+        total=len(items) if counted else None, users=count[PrincipalType.USER] if counted else None,
+        groups=count[PrincipalType.GROUP] if counted else None,
+        service_principals=count[PrincipalType.SERVICE_PRINCIPAL] if counted else None, assignment_required=required,
+        note=_join(
+            _DISABLED_NOTE if sp.get("accountEnabled") is False else
+            _AGENT_NOTE if is_agent_id and required is False else _ASSIGNMENT_NOTE[required],
+            "Members of the groups are not listed." if count[PrincipalType.GROUP] else None,
+            f"{MAX_LISTED} of {len(items)} are listed, with some of every type." if len(items) > MAX_LISTED else None,
+            f"{unusable} more assignment(s) came without the id of who holds them: not listed, not counted." if unusable else None,
+        ),
+    )
+
+
+def _actor(initiated_by: Any) -> Optional[Actor]:
+    """Who an event names: a person when there is one, otherwise the app that acted by itself."""
+    who = initiated_by if isinstance(initiated_by, dict) else {}
+    for key, kind, oid in (("user", PrincipalType.USER, "id"), ("app", PrincipalType.SERVICE_PRINCIPAL, "servicePrincipalId")):
+        a = who.get(key) if isinstance(who.get(key), dict) else {}
+        found = {"object_id": _text(a.get(oid)), "user_principal_name": _text(a.get("userPrincipalName")),
+                 "display_name": _text(a.get("displayName")) or _text(a.get("servicePrincipalName")) or _text(a.get("appId"))}
+        found = {k: v for k, v in found.items() if v and v.strip()}
+        if found:
+            return Actor(object_type=kind, **found)
+    return None
+
+
+def _as_admin(target: dict[str, Any]) -> Optional[bool]:
+    """Whether a consent was given as an administrator. The log writes the value between quotes: "True"."""
+    properties = target.get("modifiedProperties")
+    said = {str(p.get("newValue")).strip('" ').lower() for p in (properties if isinstance(properties, list) else [])
+            if isinstance(p, dict) and p.get("displayName") == ADMIN_CONSENT}
+    return {"true": True, "false": False}.get(said.pop()) if len(said) == 1 else None
+
+
+def _audit_index(snap: TenantSnapshot) -> tuple[dict[str, list[AuditEvent]], Counter[str]]:
+    found: dict[str, dict[str, AuditEvent]] = defaultdict(dict)
+    unusable: Counter[str] = Counter()
+    for e in snap.audit_events or []:
+        action, kind = AUDIT_ACTIVITIES.get(e.get("activityDisplayName"), (None, None))
+        at = creation_date(parse_graph_datetime(e.get("activityDateTime")), snap.collected_at)  # a date that can be right
+        event_id = _text(e.get("id"))
+        for t in e.get("targetResources") or []:
+            oid = t.get("id")
+            if action is None or t.get("type") != kind or not isinstance(oid, str):
+                continue
+            if not at or not event_id or not event_id.strip():
+                unusable[oid] += 1
+                continue
+            new = AuditEvent(event_id=event_id, action=action, at=at, by=_actor(e.get("initiatedBy")),
+                             as_admin=_as_admin(t) if action is AuditAction.CONSENTED else None)
+            known = found[oid].setdefault(event_id, new)
+            if known == new:
+                continue
+            if known.model_copy(update={"as_admin": new.as_admin}) == new:  # one consent, told in two ways
+                found[oid][event_id] = known.model_copy(update={"as_admin": None})
+                continue
+            unusable[oid] += 1  # two events with one id: the creation is the one to keep
+            if new.action is AuditAction.CREATED and known.action is not AuditAction.CREATED:
+                found[oid][event_id] = new
+    # the latest first, then by what matters most: sorted() keeps the first order inside the second
+    latest = {oid: sorted(events.values(), key=lambda a: (a.at, a.event_id), reverse=True) for oid, events in found.items()}
+    return {oid: sorted(events, key=lambda a: (a.action is not AuditAction.CREATED, a.as_admin is not True))
+            for oid, events in latest.items()}, unusable
+
+
+_AUDIT_NOTE = ("From the Entra audit log, which keeps up to 30 days, or 7 without Entra ID P1: a scan cannot read what happened before. "
+               "Permissions granted directly, without a consent, are logged as other activities and are not read. "
+               "Who created an identity is not always who answers for it.")
+
+
+def _audit_trail(snap: TenantSnapshot, index: RecordIndex, object_id: str) -> AuditTrailSection:
+    if snap.audit_events is None:
+        return AuditTrailSection(status=NOT_READ, note="The Entra audit log could not be read in this scan.")
+    events, unusable = index.audit.get(object_id, []), index.audit_unusable[object_id]
+    return AuditTrailSection(
+        **_read(snap, SRC_AUDIT_LOG), items=events[:MAX_AUDIT_EVENTS], total=len(events),
+        note=_join(_AUDIT_NOTE,
+                   f"{MAX_AUDIT_EVENTS} of {len(events)} events are listed." if len(events) > MAX_AUDIT_EVENTS else None,
+                   f"{unusable} more event(s) came without an id of their own or a date that can be right: not listed." if unusable else None))
+
+
+_SIGN_IN_NOTE = "A date in Microsoft's report, in preview, does not prove that the sign-in succeeded."
+_APP_ONLY_NOTE = "The report can also count a partial sign-in as an app-only one: that date may not be the app's own."
+_KINDS_NOT_KNOWN = "How it signed in, if it did, is not known: the report does not say, or gives a date that cannot be used."
+
+
 def _activity(snap: TenantSnapshot, app_id: Optional[str], created: Optional[datetime],
               note: Optional[str] = None) -> ActivitySection:
     if snap.signin_activity is None:
@@ -186,10 +401,19 @@ def _activity(snap: TenantSnapshot, app_id: Optional[str], created: Optional[dat
     last = snap.signin_activity.get(app_id)
     if sign_in_doubt(last, created, snap.collected_at):
         note = _join(note, "This date cannot be right: it proves neither use nor silence.")
-    return ActivitySection(**_read(snap, SRC_SIGNIN_ACTIVITY), last_sign_in=last, note=note)
+    # an app the report does not list has none, unless a row without an application id may be its own; one it lists without a
+    # kind, or with a date that cannot be used, has kinds that are not known
+    unlisted = {} if app_id not in snap.signin_activity and not snap.signin_nameless else None
+    kinds = None if snap.signin_kinds is None else snap.signin_kinds.get(app_id) or unlisted
+    if kinds is not None and any(sign_in_doubt(at, created, snap.collected_at) for at in kinds.values()):
+        kinds = None
+    uses = None if kinds is None else [SignInUse(kind=k, last=kinds[k.value]) for k in SignInKind if k.value in kinds]
+    note = _join(note, _SIGN_IN_NOTE if last or uses else None, _KINDS_NOT_KNOWN if uses is None else None,
+                 _APP_ONLY_NOTE if any(u.kind in (SignInKind.CLIENT_APP_ONLY, SignInKind.API_APP_ONLY) for u in uses or []) else None)
+    return ActivitySection(**_read(snap, SRC_SIGNIN_ACTIVITY), last_sign_in=last, uses=uses, note=note)
 
 
-def application_record(snap: TenantSnapshot, app: dict[str, Any], has_local_sp: bool) -> IdentityRecord:
+def application_record(snap: TenantSnapshot, app: dict[str, Any], index: RecordIndex, has_local_sp: bool) -> IdentityRecord:
     """Record of an app registration (application object)."""
     owner_note = None if snap.owner_status_read else _OWNER_STATUS_NOT_READ
     not_here = NOT_APPLICABLE, _ON_SERVICE_PRINCIPAL
@@ -211,10 +435,13 @@ def application_record(snap: TenantSnapshot, app: dict[str, Any], has_local_sp: 
         delegated_permissions=DelegatedPermissionsSection(status=not_here[0], note=not_here[1]),
         directory_roles=DirectoryRolesSection(status=not_here[0], note=not_here[1]),
         azure_roles=AzureRolesSection(status=not_here[0], note=not_here[1]),
+        assignments=AssignmentsSection(status=NOT_APPLICABLE, note="People and groups are assigned to the service principal: "
+                                                                   "see its record."),
         activity=_activity(
             snap, app.get("appId"), parse_graph_datetime(app.get("createdDateTime")),
             None if has_local_sp else "No service principal in this tenant: it signs in to other tenants only.",
         ),
+        audit_trail=_audit_trail(snap, index, app["id"]),
     )
 
 
@@ -241,6 +468,8 @@ def api_key_record(snap: TenantSnapshot, account: dict[str, Any]) -> IdentityRec
         delegated_permissions=DelegatedPermissionsSection(**na("Not applicable to resource keys.")),
         directory_roles=DirectoryRolesSection(**na("Not applicable to resource keys.")),
         azure_roles=AzureRolesSection(**na("The identities that can read these keys are listed in the finding.")),
+        assignments=AssignmentsSection(**na("Not applicable to resource keys: whoever holds a key uses it.")),
+        audit_trail=AuditTrailSection(**na("Azure resources are created in Azure, not in Entra: its activity log is not read.")),
         activity=ActivitySection(status=NOT_READ, note="Key usage is in the account's diagnostic logs, which are not read."),
     )
 
@@ -315,10 +544,18 @@ def service_principal_record(
     if snap.delegated_permission_grants is None:
         consents = DelegatedPermissionsSection(status=NOT_READ, note="Delegated permission grants could not be read.")
     else:
+        users = index.consenters.get(sp_id, [])
+        for_all = any(d.all_users for d in index.delegated_permissions.get(sp_id, []))
+        people, missing = _user_consents(snap, users)
+        named = any(u in snap.consenting_users for u in users[:MAX_LISTED])
         consents = DelegatedPermissionsSection(
-            **_read(snap, SRC_DELEGATED_GRANTS), items=index.delegated_permissions.get(sp_id, []),
-            note="Consents in this tenant. A delegated permission acts as the signed-in user, within that user's "
-                 "own access, which this scan does not evaluate.",
+            **_read(snap, SRC_DELEGATED_GRANTS, *([SRC_CONSENTING_USERS] if named else [])),
+            items=index.delegated_permissions.get(sp_id, []), **people,
+            note=_join("Consents in this tenant. A delegated permission acts as the signed-in user, within that user's "
+                       "own access, which this scan does not evaluate.",
+                       "Which administrator consented for every user is not in the grant: the audit trail names them only while the "
+                       "log still has it." if for_all else None,
+                       missing),
         )
     if snap.directory_role_assignments is None:
         roles = DirectoryRolesSection(status=NOT_READ, note="Entra directory role assignments could not be read.")
@@ -353,5 +590,7 @@ def service_principal_record(
         delegated_permissions=consents,
         directory_roles=roles,
         azure_roles=azure,
+        assignments=_assignments(snap, sp, sp_source, is_managed_identity=is_managed_identity, is_agent_id=is_agent_id),
         activity=_activity(snap, sp.get("appId"), parse_graph_datetime((app or {}).get("createdDateTime"))),
+        audit_trail=_audit_trail(snap, index, sp_id),
     )

@@ -1,5 +1,45 @@
 # Changelog
 
+## Unreleased
+
+**Who is assigned to each app.** The identity record of a service principal has a new section, `assignments`: the users,
+groups and apps assigned to it, groups first, with the date, and whether the app requires an assignment at all. When it does
+not, the record says that others can sign in too, listed or not. It says who may use the app, not who does.
+`delegated_permissions` now names the users with a consent of their own (`user_consents`), those with an Entra role first:
+usually they gave it, but an administrator can create it for them. Both lists stop at 100 names per app and count everyone.
+These are names of people in your tenant: they are in the JSON payload, not in the PDF, except the administrators who
+consented to an AI client, whom the findings already named. No new permission is needed. A list Graph cut or refused is
+"not read", never "nobody", and the warning counts the reads that were not even asked. Microsoft's own apps and managed identities are left out. If Graph keeps failing or throttling,
+these reads give up after 12 minutes lost each, and the rest is "not read".
+
+**Who created it, and how it is used.** Two more things in the identity record:
+- `audit_trail`: who created the identity and who consented to it, from the Entra audit log. For an AI agent nobody answers
+  for, it can be the only name to start from, a person or an app. Entra keeps that log for up to 30 days, or 7 without Entra ID
+  P1. Permissions granted directly, without a consent, are not in it. The people are in
+  the JSON payload, not in the PDF; their IP addresses are not kept.
+- `activity.uses`: the last sign-in of each kind, for a signed-in user or by the app itself, as a client or as an API.
+  Microsoft says that a date in its report does not prove that the sign-in succeeded, and that it can count a partial one
+  as app-only: the note repeats both.
+
+Both come with `AuditLog.Read.All`, which the scan already asked for.
+
+Payloads of 0.2 and 0.3 still load. The contract version stays 2, but a reader that refuses unknown fields has to learn
+the new ones.
+
+**GitHub trusts.**
+- `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it
+  (`https://token.actions.githubusercontent.com.example.net`) is now reported as what it is, a trust in someone else, high
+  even when bound to `main`. In an attack chain it is a door of its own (`foreign_issuer`), for any subject. Only an
+  address that starts exactly like GitHub's is recognised, not every look-alike.
+- GitHub enterprises with data residency (`https://token.actions.<name>.ghe.com`) are now checked too. When an issuer names
+  an enterprise the suggested command writes it again, with a placeholder: the one in the credential may be somebody else's,
+  and a new subject alone would leave it trusted.
+- When the issuer is not written as GitHub writes it (a final slash, capitals, a port), Entra may not accept GitHub's
+  token: the chain is then "possible".
+
+**Other fixes.** The last sign-in of an app is the latest of all the dates its report gives, not only of the summary one.
+Errors no longer repeat the query of a request, which can hold ids of people.
+
 ## 0.3.1 (2026-12-23)
 
 **Security: do not paste the commands of reports made by earlier versions, also when reopened from JSON. Scan again.**

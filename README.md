@@ -75,10 +75,10 @@ Microsoft Graph **read** permissions for the scanning identity (application or d
 
 | Permission | Used for |
 |---|---|
-| `Application.Read.All` | app registrations, service principals, their credentials (secrets, certificates and federated credentials), owners, descriptions and notes, and the application permissions granted on Microsoft Graph, Exchange Online and SharePoint Online |
-| `Directory.Read.All` | directory objects, the delegated permissions consented to each app (`oauth2PermissionGrants`), and the name of consenting users who hold an Entra role |
+| `Application.Read.All` | app registrations, service principals, their credentials (secrets, certificates and federated credentials), owners, descriptions and notes, the users, groups and apps assigned to each app, and the application permissions granted on Microsoft Graph, Exchange Online and SharePoint Online |
+| `Directory.Read.All` | directory objects, the delegated permissions consented to each app (`oauth2PermissionGrants`), and the name and account status of the users with a consent of their own |
 | `RoleManagement.Read.Directory` | Entra roles held by service principals, and by users who consented to an app |
-| `AuditLog.Read.All` (+ Entra ID P1) | last sign-in of each service principal (dormancy rules; they are skipped when the report is unavailable or empty) |
+| `AuditLog.Read.All` | from the Entra audit log, who created each identity and who consented to it; and, with Entra ID P1, the last sign-in of each service principal (dormancy rules; they are skipped when the report is unavailable or empty) |
 | `AgentIdentity.Read.All` | Entra Agent ID agent identities |
 
 Plus Azure `Reader` at root or management-group scope for the Azure RBAC rules, for the federated credentials
@@ -92,7 +92,7 @@ affected rules are skipped, never guessed.
 | `--demo` | scan the synthetic tenant `demo-tenant-0000` |
 | `--demo-size N` | with `--demo`, a synthetic tenant of about N identities |
 | `--pdf PATH` | write the PDF report |
-| `--json PATH` | write the validated JSON payload |
+| `--json PATH` | write the validated JSON payload. It holds names and sign-in names of people in your tenant: owners, sponsors, users assigned to an app or with a consent of their own and, from the audit log, who created an identity or consented to it |
 | `--from-json PATH` | load a saved JSON payload instead of scanning, for example to write its PDF again |
 | `--skip-azure-rbac` | Entra only |
 | `--dormant-days N` | dormancy threshold (default 90) |
@@ -108,7 +108,7 @@ affected rules are skipped, never guessed.
 | NHI-SEC-004 | credentials added on the service principal object (critical on Microsoft first-party apps, except hybrid Exchange, SharePoint or Skype certificates, which are flagged for review) | NHI3 |
 | NHI-SEC-005 | all credentials expire within 30 days, no replacement in place | — |
 | NHI-SEC-007 | Azure OpenAI or AI Services account that still accepts static API keys (high when reachable from the internet), with the non-human identities whose roles can list those keys | NHI4, NHI7, ASI03 |
-| NHI-SEC-006 | GitHub Actions federated credential bound too loosely: any pull request, a whole repository, a non-main branch, tags, an environment whose protection is not visible, or a flexible credential; raised one level on privileged identities | NHI6 |
+| NHI-SEC-006 | GitHub Actions federated credential bound too loosely: any pull request, a whole repository, a non-main branch, tags, an environment whose protection is not visible, or a flexible credential; also an issuer that starts exactly like GitHub's but is another address, high even on `main`; raised one level on privileged identities | NHI6 |
 | NHI-DORM-001 | no sign-in for N days, but valid credentials | NHI1 |
 | NHI-DORM-002 | never signed in, but valid credentials | NHI1 |
 | NHI-PERM-001 | Graph permissions that allow tenant takeover | NHI5 |
@@ -124,7 +124,7 @@ affected rules are skipped, never guessed.
 | NHI-AGENT-005 | multi-tenant AI agent app | NHI9, ASI04 |
 | NHI-AGENT-006 | AI client whose delegated consents let it read users' data and send it out (mail, chat) | NHI5, ASI01, ASI02 |
 | NHI-AGENT-008 | AI client with `offline_access` on mail, files, chats or write scopes: it keeps acting for users while they are offline | NHI7, ASI03 |
-| NHI-CHAIN-001 | attack chain across identities, from a door (a mail an AI agent reads, a GitHub Actions workflow, a vendor breach, a leaked secret) to tenant or Azure subscription takeover | NHI5 |
+| NHI-CHAIN-001 | attack chain across identities, from a door (a mail an AI agent reads, a GitHub Actions workflow, an issuer that imitates GitHub's, a vendor breach, a leaked secret) to tenant or Azure subscription takeover | NHI5 |
 | NHI-CHAIN-002 | the same, to data across the whole tenant | NHI5 |
 
 The OWASP column names the entries of the [OWASP Top 10 Non-Human Identities Risks 2025](https://owasp.org/www-project-non-human-identities-top-10/2025/) (NHI1-NHI10) and of the
@@ -179,10 +179,12 @@ Findings are the judgment; the identity record is the fact. Every identity in th
 | `credentials` | every secret and certificate: key ID, type, name, validity dates, and whether it sits on the app registration or on the service principal (metadata only: secret values are never read) |
 | `federated_credentials` | every trust in an external identity provider (GitHub Actions, Kubernetes, other clouds): issuer, subject, audiences, and whether it sits on the app registration or on a user-assigned managed identity |
 | `graph_permissions` | application permissions on Microsoft Graph |
-| `delegated_permissions` | delegated permissions (scopes) consented to the app, per API: for all users by an administrator, or by how many users for themselves |
+| `delegated_permissions` | delegated permissions (scopes) consented to the app, per API: for all users by an administrator, or for how many single users, with their names (at most 100): usually they consented themselves, but an administrator can create the consent for them |
 | `directory_roles` | Entra roles assigned directly, with their scope |
 | `azure_roles` | Azure RBAC roles, with their scope |
-| `activity` | last sign-in |
+| `activity` | last sign-in, and the last one of each kind (`uses`): for a signed-in user or by the app itself, as the client that asks for access or as the API that is called. A date does not prove that the sign-in succeeded |
+| `assignments` | users, groups and apps assigned to the app (at most 100 listed, all counted), since when, and whether an assignment is required at all: when it is not, others can sign in too. Members of groups are not listed |
+| `audit_trail` | who created the identity and who consented to it, as an administrator or for themselves, with the date (at most 20 events listed, all counted). Entra keeps its audit log for up to 30 days, or 7 without Entra ID P1: what happened before is not there, and neither are the permissions granted directly, without a consent. Who created an identity is not always who answers for it |
 
 Each section states the reads it comes from (`sources`), when they finished (`read_at`) and its `status`:
 `read`, `not_read` (the scan could not read it: unknown, not empty) or `not_applicable`. A `note` says
@@ -200,9 +202,11 @@ what the section does not cover yet. The record is new in contract version 2
   roles equivalent to Owner or Contributor are not evaluated yet.
 - Delegated permissions are read as consents. They act within each signed-in user's own access, which is
   not evaluated, and only consents to AI agents are judged by the checks.
-- Federated credentials are judged for GitHub Actions only, and GitHub's own branch and environment
-  protection is not read. Flexible federated credentials are read through Graph v1.0, which does not return their
-  matching expression.
+- Federated credentials are judged for GitHub Actions only. An issuer that imitates GitHub's is recognised when it starts
+  exactly like it, not when it is misspelled, and whether the GitHub organization in a trust, or the enterprise
+  its issuer names, is yours is not checked.
+  GitHub's own branch and environment protection is not read. Flexible federated credentials are read through Graph v1.0,
+  which does not return their matching expression.
 - Azure AI account keys are judged by whether they are accepted, not by their age or use: key values, creation
   dates and diagnostic logs are not read. Who can list them is computed from the built-in roles that allow it;
   custom roles are not evaluated.
@@ -221,7 +225,6 @@ what the section does not cover yet. The record is new in contract version 2
   (a resource group named `rg-prodè`) gets no command to run: a shell without a UTF-8 locale would drop the letter.
 - A JSON payload can be edited by whoever gives it to you. With `--from-json` only commands of the kinds the scanner writes
   are shown as runnable, but which object they delete or disable is still what the file says: scan again before you run them.
-- An issuer that only imitates GitHub's address is still described as GitHub: check the issuer in the evidence.
 - Only the Microsoft global cloud is supported.
 - Readiness means visibility and identity hygiene; licensing and migration tooling are out of scope.
 

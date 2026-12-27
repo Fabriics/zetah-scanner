@@ -147,6 +147,9 @@ class ScanMetadata(_Contract):
 # --------------------------------------------------------------------------- #
 
 CONTRACT_VERSION = 2
+# People and groups listed by name in one section. An app can have a whole company assigned: the counts stay complete.
+MAX_LISTED = 100
+MAX_AUDIT_EVENTS = 20
 
 
 class SectionStatus(str, Enum):
@@ -277,8 +280,68 @@ class DelegatedPermission(_Contract):
         return self
 
 
+class Person(_Contract):
+    """A user on whose behalf the app holds a consent of its own. Usually they gave it themselves, but an administrator
+    can create it for them. Without a name, only the id was read: see the section's note."""
+
+    object_id: NonEmptyStr
+    user_principal_name: Optional[str] = None
+    display_name: Optional[str] = None
+    account_enabled: Optional[bool] = None
+
+
 class DelegatedPermissionsSection(_Section):
     items: list[DelegatedPermission] = Field(default_factory=list)
+    # users with a consent of their own (consentType "Principal"), at most MAX_LISTED of the ``user_consent_count`` counted. None in payloads
+    # written before 0.4. Who consented for every user is not in the grant: only the audit log says it.
+    user_consents: list[Person] = Field(default_factory=list, max_length=MAX_LISTED)
+    user_consent_count: Optional[int] = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def _count_covers_the_list(self) -> DelegatedPermissionsSection:
+        if len(self.user_consents) > (self.user_consent_count or 0):
+            raise ValueError("more consenting users are listed than counted")
+        return self
+
+
+class PrincipalType(str, Enum):
+    USER = "user"
+    GROUP = "group"
+    SERVICE_PRINCIPAL = "service_principal"
+    OTHER = "other"
+
+
+class AssignedPrincipal(_Contract):
+    object_id: NonEmptyStr
+    object_type: PrincipalType
+    display_name: Optional[str] = None
+    # the oldest of its assignments to this app
+    assigned_at: Optional[UTCDateTime] = None
+
+
+class AssignmentsSection(_Section):
+    """Who was given this app: users, groups (members not expanded) and other applications that may call it."""
+
+    # at most MAX_LISTED, groups first (one can stand for the whole company) but with some of every type. When ``total`` is higher the list is cut, and
+    # a principal that leaves it from one scan to the next may still be assigned.
+    items: list[AssignedPrincipal] = Field(default_factory=list, max_length=MAX_LISTED)
+    total: Optional[int] = Field(None, ge=0)
+    users: Optional[int] = Field(None, ge=0)
+    groups: Optional[int] = Field(None, ge=0)
+    service_principals: Optional[int] = Field(None, ge=0)
+    # False: anyone in the tenant can sign in to the app, assigned or not, so the list is not who can use it.
+    # None: not read.
+    assignment_required: Optional[bool] = None
+
+    @model_validator(mode="after")
+    def _counts_cover_the_list(self) -> AssignmentsSection:
+        listed = Counter(p.object_type for p in self.items)
+        counted = {PrincipalType.USER: self.users, PrincipalType.GROUP: self.groups,
+                   PrincipalType.SERVICE_PRINCIPAL: self.service_principals}
+        if len(self.items) > (self.total or 0) or any(listed[t] > (n or 0) for t, n in counted.items()) \
+                or sum(n or 0 for n in counted.values()) > (self.total or 0):
+            raise ValueError("the counts of who is assigned do not cover the list")
+        return self
 
 
 class DirectoryRole(_Contract):
@@ -302,9 +365,66 @@ class AzureRolesSection(_Section):
     items: list[AzureRole] = Field(default_factory=list)
 
 
+class SignInKind(str, Enum):
+    """How an app takes part in a sign-in: as the client that asks for access, or as the API that is called."""
+
+    CLIENT_FOR_USERS = "client_for_users"
+    CLIENT_APP_ONLY = "client_app_only"
+    API_FOR_USERS = "api_for_users"
+    API_APP_ONLY = "api_app_only"
+
+
+class SignInUse(_Contract):
+    kind: SignInKind
+    last: UTCDateTime
+
+
 class ActivitySection(_Section):
     # None with status "read" means no sign-in was recorded
     last_sign_in: Optional[UTCDateTime] = None
+    # The last sign-in of each kind Entra reports, in the order of SignInKind. Empty: none reported. None: not known, as in
+    # payloads written before 0.4 or when one of the dates cannot be used.
+    uses: Optional[list[SignInUse]] = Field(None, max_length=len(SignInKind))
+
+
+class AuditAction(str, Enum):
+    CREATED = "created"
+    CONSENTED = "consented"
+
+
+class Actor(_Contract):
+    """Who did something, as the audit log names them. The log does not always give an id."""
+
+    object_type: PrincipalType
+    object_id: Optional[NonEmptyStr] = None
+    user_principal_name: Optional[str] = None
+    display_name: Optional[str] = None
+
+
+class AuditEvent(_Contract):
+    event_id: NonEmptyStr
+    action: AuditAction
+    at: UTCDateTime
+    # None: the log does not say who
+    by: Optional[Actor] = None
+    # For a consent: given as an administrator, or by a user for themselves. None when the log does not say.
+    as_admin: Optional[bool] = None
+
+
+class AuditTrailSection(_Section):
+    """Who created the identity and who consented to it, from the Entra audit log. The log forgets after 7 or 30 days, so an
+    event that leaves this list still happened: whoever stores the scans should keep it."""
+
+    # creations first, then consents given as an administrator, then the others; the latest first
+    items: list[AuditEvent] = Field(default_factory=list, max_length=MAX_AUDIT_EVENTS)
+    # all the events found, listed or not: when it is higher than the list, the list was cut
+    total: Optional[int] = Field(None, ge=0)
+
+    @model_validator(mode="after")
+    def _total_covers_the_list(self) -> AuditTrailSection:
+        if len(self.items) > (self.total or 0):
+            raise ValueError("the count of the events does not cover the list")
+        return self
 
 
 class IdentityRecord(_Contract):
@@ -318,6 +438,9 @@ class IdentityRecord(_Contract):
     directory_roles: DirectoryRolesSection
     azure_roles: AzureRolesSection
     activity: ActivitySection
+    # Added in 0.4: absent from payloads written before, which is "not read", never "nobody"
+    assignments: Optional[AssignmentsSection] = None
+    audit_trail: Optional[AuditTrailSection] = None
 
 
 class NHIEntity(_Contract):

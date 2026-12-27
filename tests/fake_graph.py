@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import threading
 import time
 from dataclasses import dataclass, field
@@ -23,7 +24,7 @@ from datetime import datetime
 from typing import Any, Optional
 from urllib.parse import parse_qsl, urlsplit
 
-from src.nhi_scanner.collector import AGENT_IDENTITIES, GRAPH
+from src.nhi_scanner.collector import _SIGN_IN_KINDS, AGENT_IDENTITIES, GRAPH
 from src.nhi_scanner.snapshot import TenantSnapshot
 
 DEFAULT_PAGE = 100
@@ -57,10 +58,12 @@ def _ts(d: Optional[datetime]) -> Optional[str]:
 
 class FakeGraph:
     def __init__(self, snap: TenantSnapshot, *, base_latency: float = 0.0, per_object: float = 0.0,
-                 ru_per_10s: Optional[int] = None, burst: Optional[int] = None, expand_federation: bool = True, top_supported: bool = True):
+                 ru_per_10s: Optional[int] = None, burst: Optional[int] = None, expand_federation: bool = True, top_supported: bool = True,
+                 expand_assignments: bool = True):
         self.base_latency, self.per_object = base_latency, per_object
         self.ru_per_10s = ru_per_10s
         self.expand_federation, self.top_supported = expand_federation, top_supported
+        self.expand_assignments = expand_assignments
         self.stats = Stats()
         self._lock = threading.Lock()
         self._tokens = float(ru_per_10s or 0 if burst is None else burst)  # a full bucket, unless told otherwise
@@ -80,10 +83,13 @@ class FakeGraph:
             "/v1.0/roleManagement/directory/roleAssignments": (snap.directory_role_assignments or []) + [
                 a for rows in (snap.consenting_user_roles or {}).values() for a in rows],
             "/beta/reports/servicePrincipalSignInActivities": [
-                {"appId": app_id, "lastSignInActivity": {"lastSignInDateTime": _ts(d)}}
+                {"appId": app_id, "lastSignInActivity": {"lastSignInDateTime": _ts(d)},
+                 **{field: {"lastSignInDateTime": _ts((snap.signin_kinds or {}).get(app_id, {}).get(kind))}
+                    for field, kind in _SIGN_IN_KINDS.items()}}
                 for app_id, d in (snap.signin_activity or {}).items()],
             "/subscriptions": [],
         }
+        self.audit = snap.audit_events or []
         self.fic = snap.app_federated_credentials or {}
         self.app_roles: dict[str, list[dict[str, Any]]] = {}
         self.assigned_to: dict[str, list[dict[str, Any]]] = {}
@@ -96,6 +102,7 @@ class FakeGraph:
             if sp_id:
                 self.app_roles[sp_id] = [{"id": k, "value": v} for k, v in roles.items()]
                 self.assigned_to[sp_id] = list(rows)
+        self.assigned_to |= {k: v for k, v in (snap.app_assignments or {}).items() if k not in self.assigned_to}
         self.users = {uid: {"id": uid, **u} for uid, u in snap.consenting_users.items()}
         self.org = {"id": snap.tenant_id, "displayName": snap.tenant_name}
         self._cursors: dict[str, tuple[list[dict[str, Any]], int, int]] = {}
@@ -140,8 +147,12 @@ class FakeGraph:
             return "federated credentials, one app"
         if path.endswith("/sponsors"):
             return "sponsors, one agent"
-        if path.startswith("/v1.0/users/"):
-            return "user"
+        if path == "/v1.0/users":
+            return "users"
+        if path.endswith("/appRoleAssignedTo"):
+            return "assignments, one app"
+        if path.endswith("/directoryAudits"):
+            return "audit log page"
         return "listing page"
 
     # ---- the routes ------------------------------------------------------------------------------------------- #
@@ -159,6 +170,20 @@ class FakeGraph:
             rows = [{"id": a["id"], "federatedIdentityCredentials": self.fic.get(a["id"], [])}
                     for a in self.lists["/v1.0/applications"]]
             return 200, self._first(rows, path, query)
+        if path == "/v1.0/servicePrincipals" and query.get("$expand") == "appRoleAssignedTo":
+            if not self.expand_assignments:
+                return 400, {"error": {"code": "Request_BadRequest", "message": "expand"}}
+            # at most 20 expanded objects, and no sign that there are more
+            rows = [{"id": sp["id"], "appRoleAssignedTo": self.assigned_to.get(sp["id"], [])[:20]} for sp in self.lists[path]]
+            return 200, self._first(rows, path, query)
+        if path == "/v1.0/auditLogs/directoryAudits":
+            activity = re.fullmatch(r"activityDisplayName eq '([^']+)'", query["$filter"]).group(1)
+            return 200, self._first([{**e, "result": "success"} for e in self.audit if e["activityDisplayName"] == activity], path, query)
+        if path == "/v1.0/users":
+            asked = re.findall(r"'([^']*)'", query["$filter"])
+            if len(asked) > 15:
+                return 400, {"error": {"code": "Request_UnsupportedQuery", "message": "too many values"}}
+            return 200, self._first([self.users[u] for u in asked if u in self.users], path, query)
         if path in self.lists:
             return 200, self._first(self.lists[path], path, query)
         if path.startswith("/v1.0/applications/") and path.endswith("/federatedIdentityCredentials"):
@@ -169,9 +194,6 @@ class FakeGraph:
             return 200, self._first(self.assigned_to.get(path.split("/")[3], []), path, query)
         if path.startswith("/v1.0/servicePrincipals/"):
             return 200, {"appRoles": self.app_roles.get(path.split("/")[3], [])}
-        if path.startswith("/v1.0/users/"):
-            user = self.users.get(path.split("/")[3])
-            return (200, user) if user else (404, {"error": {"code": "Request_ResourceNotFound"}})
         return 404, {"error": {"code": "NotFound", "message": path}}
 
     def _first(self, rows: list[dict[str, Any]], path: str, query: dict[str, str]) -> dict[str, Any]:

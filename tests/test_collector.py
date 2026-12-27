@@ -107,6 +107,11 @@ def _backend(monkeypatch, forbidden=(), routes=None, signin_readable=False):
         signin_denied = url == "/beta/reports/servicePrincipalSignInActivities" and not signin_readable
         if signin_denied or any(f in url for f in forbidden):
             raise collector.CollectionError(f"GET {url} -> 403: Forbidden")
+        if url == "/v1.0/users" and url not in all_routes:
+            return {"value": [copy.deepcopy(all_routes[r]) for r in all_routes if r.startswith("/v1.0/users/")
+                              and f"'{r.rsplit('/', 1)[1]}'" in params["$filter"]]}
+        if (url.endswith("/appRoleAssignedTo") or "/auditLogs/" in url) and url not in all_routes:
+            return {"value": []}
         return copy.deepcopy(all_routes[url])  # like a real response: a fresh object every call
 
     monkeypatch.setattr(collector._Http, "get", get)

@@ -1669,7 +1669,9 @@ class _Report:
             "identities, so identity counts are higher than the number of applications.",
             "Delegated permissions are read as consents in this tenant. They act within each user's own access, "
             "which is not evaluated, and only consents to AI agents are judged by the checks.",
-            "Federated credentials are judged for GitHub Actions only. Branch and environment protection rules live in "
+            "Federated credentials are judged for GitHub Actions only. An issuer that imitates GitHub's is recognised "
+            "when it starts exactly like it, not when it is misspelled, and whether the GitHub organization in a trust, "
+            "or the enterprise its issuer names, is yours is not checked. Branch and environment protection rules live in "
             "GitHub and are not read, so a credential bound to an environment is flagged for review. Flexible "
             "credentials are read through Graph v1.0, which does not return their matching expression.",
             "Azure AI account keys are judged by whether they are accepted, not by their age or use. Who can list "
