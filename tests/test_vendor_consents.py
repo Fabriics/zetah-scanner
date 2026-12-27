@@ -156,7 +156,7 @@ def test_a_mail_client_on_the_device_is_told_as_one():
         next(sp for sp in snap.service_principals if sp["id"] == "sp-crm")["appId"] = app_id
         return found(snap)
     thunderbird = client("9E5F94BC-e8a4-4e73-b8be-63364c29d753")
-    assert thunderbird.severity is Severity.MEDIUM and "runs on the user's device" in thunderbird.attack_path_context
+    assert thunderbird.severity is Severity.MEDIUM and "runs on the user's device" in thunderbird.attack_path_context and thunderbird.evidence["device_mail_client"]
     assert "vendor's servers, a breach" not in thunderbird.attack_path_context
     other = client("app-crm")
     assert other.severity is Severity.HIGH and "If it keeps them on the vendor's servers, a breach" in other.attack_path_context
@@ -292,5 +292,5 @@ def test_a_vendor_with_a_thousand_apps_does_not_write_a_million_names():
     crm = next(sp for sp in snap.service_principals if sp["id"] == "sp-crm")
     snap.service_principals += [{**crm, "id": f"sp-{i}", "appId": f"app-{i}", "displayName": f"other {i:03}"} for i in range(60)]
     f = found(snap)
-    assert len(f.evidence["other_apps_from_vendor"]) == 51 and f.evidence["other_apps_from_vendor"][-1] == "10 more"
-    assert "other 049, 10 more in this tenant" in f.attack_path_context and "other 050" not in f.attack_path_context
+    assert len(f.evidence["other_apps_from_vendor"]) == 50 and f.evidence["other_apps_from_vendor_count"] == 60
+    assert "other 049 and 10 more in this tenant" in f.attack_path_context and "other 050" not in f.attack_path_context

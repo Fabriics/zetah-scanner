@@ -139,7 +139,7 @@ def summary_line(vendors: list[Vendor]) -> Optional[str]:
     apps = sum(len(v.apps) for v in vendors)
     found = f"{apps} third-party app(s) from {len(vendors)} vendor(s)"
     consented = sum(1 for v in vendors if any(a.consent_finding for a in v.apps))
-    for_all = (f" {consented} vendor(s) can reach the data, or use the rights, of every user who signs in to their apps." if consented else
+    for_all = (f" The apps of {consented} vendor(s) can reach the data, or use the rights, of every user who signs in to them." if consented else
                " What the consents for every user open was not judged in this scan."
                if any(a.delegated_all_users and not a.consents_judged for v in vendors for a in v.apps) else "")
     if all(a.permissions is None for v in vendors for a in v.apps):

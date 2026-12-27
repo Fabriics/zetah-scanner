@@ -1373,7 +1373,7 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
         writes = [f"{p['permission']} ({p['api']})" for p in perms if p["write"]]
         listed = [f"{p['permission']} ({p['api']})" for p in perms]
         reach = [p["why"] for p in perms if p["why"]]
-        siblings = _siblings(by_vendor[vendor], entity)
+        siblings, sibling_count, same_vendor = _siblings(by_vendor[vendor], entity)
         out.append(ctx.finding(
             entity, "NHI-PERM-004",
             category=FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS,
@@ -1391,7 +1391,7 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
                 "If the vendor is breached, the attacker signs in as this app with credentials that never pass "
                 "through this tenant, with no user, no MFA and no Conditional Access for users in the way"
                 + "." + (" What this app can do: " + "; ".join(reach) + "." if reach else "")
-                + (f" The same vendor also publishes {', '.join(siblings)} in this tenant." if siblings else "")
+                + same_vendor
                 + (" The app is disabled, so it cannot sign in until someone enables it." if not entity.is_enabled else "")
             ),
             remediation_cli="\n".join([
@@ -1411,17 +1411,20 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
                 "last_sign_in": _iso(entity.last_sign_in),
                 "sign_in_read": ctx.snap.signin_activity is not None and entity.app_id not in ctx.snap.signin_unreadable,
                 "other_apps_from_vendor": siblings,
+                "other_apps_from_vendor_count": sibling_count,
                 "apis_not_read": not_read,
             },
         ))
     return out
 
 
-def _siblings(names: list[str], entity: NHIEntity) -> list[str]:
-    """The other apps of the vendor, for the text and the evidence of each: a list with a limit, or a thousand apps would
-    write a million names."""
+def _siblings(names: list[str], entity: NHIEntity) -> tuple[list[str], int, str]:
+    """The other apps of the vendor, for the evidence and the text of each: at most _LISTED, or a thousand apps would write a
+    million names; how many they are; and the sentence."""
     others = sorted(n for n in names if n != entity.display_name)
-    return others if len(others) <= _LISTED else [*others[:_LISTED], f"{len(others) - _LISTED} more"]
+    listed, more = others[:_LISTED], len(others) - _LISTED
+    text = f" The same vendor also publishes {', '.join(listed)}{f' and {more} more' if more > 0 else ''} in this tenant." if others else ""
+    return listed, len(others), text
 
 
 def _who_can_sign_in(ctx: RuleContext, entity: NHIEntity) -> tuple[Optional[bool], Optional[int], Optional[int], str]:
@@ -1530,7 +1533,7 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
         changes = {p["why"] for p in perms if p["write"]}
         reach = [re.sub(r"^(read|open) ", r"\1 and change ", why) if why in changes else why
                  for why in dict.fromkeys(p["why"] for p in perms)]
-        siblings = _siblings(by_vendor[vendor], entity)
+        siblings, sibling_count, same_vendor = _siblings(by_vendor[vendor], entity)
         own = ctx.consents[entity.entity_id]["users"]
         out.append(ctx.finding(
             entity, "NHI-PERM-005",
@@ -1545,7 +1548,7 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                 f"each user who signs in, the app can {'; '.join(reach)}. {who}"
             ),
             attack_path_context=(
-                ("This is a mail client from Microsoft's list of the common ones: it runs on the user's device and usually keeps its "
+                ("This is a mail client from Microsoft's list of the common ones: it normally runs on the user's device and keeps its "
                  "tokens there. What is at risk is a compromised version of the app, or a lost device, more than the vendor's servers. "
                  "How many users signed in is not known from here."
                  if on_device else
@@ -1554,7 +1557,7 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                  "and the app's own credentials that renew them: whoever takes both reaches the data of each of those users, within what "
                  "each can open, with no new sign-in and no consent prompt. Where the tokens are kept, and how many users signed in, is "
                  "not known from here.")
-                + (f" The same vendor also publishes {', '.join(siblings)} in this tenant." if siblings else "")
+                + same_vendor
                 + (" The app is disabled, so its tokens cannot be renewed until someone enables it." if not entity.is_enabled else "")
             ),
             remediation_cli="\n".join([
@@ -1581,12 +1584,14 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                 "assigned_users": users,  # None: not read, or not all of it
                 "assigned_groups": groups,
                 "users_with_own_consent": len(own),
+                "device_mail_client": on_device,  # why the severity is one level lower, when it is
                 "permissions_not_judged": others[:_LISTED],
                 "permissions_not_judged_count": len(others),
                 "account_enabled": entity.is_enabled,
                 "last_sign_in": _iso(entity.last_sign_in),
                 "sign_in_read": ctx.snap.signin_activity is not None and entity.app_id not in ctx.snap.signin_unreadable,
                 "other_apps_from_vendor": siblings,
+                "other_apps_from_vendor_count": sibling_count,
             },
         ))
     return out
