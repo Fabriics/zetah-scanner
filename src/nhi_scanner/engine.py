@@ -13,7 +13,7 @@ from .models import CONTRACT_VERSION, EntityType, FindingCategory, ScanMetadata,
 from .commands import CONTROL
 from .rules import RuleConfig, build_context, run_rules
 from .chains import not_read  # after rules, which registers the chain rules
-from .snapshot import CHAINS_NOT_SEARCHED, SIGN_INS_UNUSABLE, TenantSnapshot, sign_in_doubt
+from .snapshot import CHAINS_NOT_SEARCHED, CONSENTS_NOT_JUDGED, SIGN_INS_UNUSABLE, TenantSnapshot, sign_in_doubt
 
 # (weight per finding, most points the severity can cost in total). Each
 # severity's penalty approaches its cap hyperbolically (cap * x / (x + cap)), so
@@ -66,6 +66,10 @@ def run_scan(
     if unusable:
         warnings.append(f"{SIGN_INS_UNUSABLE} {len(unusable)} application(s), so dormancy is not judged for them: "
                         f"{', '.join(CONTROL.sub('?', a) for a in unusable[:5])}{', ...' if len(unusable) > 5 else ''}")
+    # a vendor whose permissions the rule does not know has no finding, and that is not "nothing to see"
+    if unknown := ctx.cache.get("consents_not_judged"):
+        warnings.append(f"{CONSENTS_NOT_JUDGED} {len(unknown)} third-party app(s) hold only permissions NHI-PERM-005 does not know: "
+                        f"{', '.join(CONTROL.sub('?', a) for a in unknown[:5])}{', ...' if len(unknown) > 5 else ''}")
     entities = sorted(inv.entities, key=lambda e: (e.entity_type.value, e.display_name.lower()))
 
     payload = ZetahScanPayload(

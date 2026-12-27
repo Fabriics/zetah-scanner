@@ -116,7 +116,7 @@ affected rules are skipped, never guessed.
 | NHI-PERM-002 | tenant-wide data access (mail, files, chats...) | NHI5 |
 | NHI-PERM-003 | privileged Entra directory roles | NHI5 |
 | NHI-PERM-004 | third-party app (published by another organization, credentials in its tenant) with application permissions valid across the tenant on Microsoft Graph, Exchange Online or SharePoint Online: critical with tenant-takeover permissions, high with mail, files or sites, medium otherwise | NHI3, NHI5 |
-| NHI-PERM-005 | third-party app with delegated permissions an administrator consented for every user, on Microsoft Graph, Exchange Online, SharePoint Online or Azure: the vendor holds the tokens of whoever signed in, so a breach there reaches their data. High with mail, files, sites, chats or the power to change the tenant, medium with calendars and contacts only; one level lower when the app requires an assignment and at most 100 users hold one, with no group | NHI3, NHI5 |
+| NHI-PERM-005 | third-party app with delegated permissions consented for every user, on Microsoft Graph, Exchange Online, SharePoint Online or Azure: the vendor can hold the tokens of whoever signed in, and a breach there then reaches their data. High with mail, files, sites, chats or the power to change the tenant, medium with calendars and contacts only; one level lower, when it is only data, if the app requires an assignment and at most 100 users hold one, with no group, or if it is a known mail client that runs on the user's device | NHI3, NHI5 |
 | NHI-RBAC-001 | Owner / User Access Administrator / RBAC Administrator in Azure | NHI5 |
 | NHI-RBAC-002 | Contributor at subscription or management-group scope | NHI5 |
 | NHI-AGENT-001 | AI agent with no owner and no sponsor | NHI1 |
@@ -215,7 +215,7 @@ what the section does not cover yet. The record is new in contract version 2
   not evaluated. The checks judge the consents to AI agents, and those of third-party apps when they were given for every
   user (NHI-PERM-005): a consent that single users gave to a third-party app is in its identity record, not among the
   findings. Permissions NHI-PERM-005 does not know, and the ones on other APIs, are listed as not judged. How many users
-  signed in to the app, and so how many tokens the vendor holds, is not read.
+  signed in to the app, and whether the vendor keeps their tokens on its servers, is not read.
 - Federated credentials are judged for GitHub Actions only. An issuer that imitates GitHub's is recognised when it starts
   exactly like it, not when it is misspelled, and whether the GitHub organization in a trust, or the enterprise
   its issuer names, is yours is not checked.

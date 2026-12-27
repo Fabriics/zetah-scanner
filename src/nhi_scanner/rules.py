@@ -150,7 +150,7 @@ _SCOPE_NAMES = {n.lower(): n for n in DELEGATED_READ_SCOPES | DELEGATED_ACTION_S
 # user picks, to the app's own folder or to basic properties are left out by the patterns, and listed as not judged.
 _MAIL_SCOPES = (
     (r"(Mail|Mail-Advanced)\.(Read|ReadWrite)(\.Shared)?|MailboxItem\.(Read|ReadWrite|Export|ImportExport)"
-     r"|(IMAP|POP|EWS)\.AccessAsUser\.All|full_access_as_user", "user_data", Severity.HIGH, "read their mail"),
+     r"|(IMAP|POP|EWS|EAS)\.AccessAsUser\.All|full_access_as_user", "user_data", Severity.HIGH, "read their mail"),
     (r"Mail\.Send(\.Shared)?|SMTP\.Send", "user_data", Severity.HIGH, "send mail in their name"),
     (r"MailboxSettings\.ReadWrite", "user_data", Severity.HIGH, "change their mailbox rules, forwarding included"),
     (r"Calendars\.(Read|ReadWrite)(\.Shared|\.All)?", "user_data", Severity.MEDIUM, "read their calendars"),
@@ -162,23 +162,36 @@ _CONSENT_REACH: dict[str, tuple[tuple[str, str, Severity, str], ...]] = {
         (r"Files\.(Read|ReadWrite)(\.All)?|Sites\.(Read|ReadWrite|Manage|FullControl)\.All", "user_data", Severity.HIGH,
          "open the files and sites they can open"),
         (r"(Chat|ChatMessage|ChannelMessage)\.(Read|ReadWrite)(\.All)?", "user_data", Severity.HIGH, "read their Teams messages"),
-        (r"(ChatMessage|ChannelMessage)\.Send", "user_data", Severity.HIGH, "write in Teams in their name"),
-        (r"(OnlineMeetingTranscript|OnlineMeetingRecording|OnlineMeetingArtifact|OnlineMeetingAiInsight|CallTranscripts"
-         r"|CallRecordings)\.Read\.All", "user_data", Severity.HIGH, "read what was said in their meetings"),
+        (r"(ChatMessage|ChannelMessage)\.(Send|Edit)", "user_data", Severity.HIGH, "write in Teams in their name"),
+        (r"(OnlineMeetingTranscript|OnlineMeetingRecording|OnlineMeetingAiInsight|CallTranscripts|CallRecordings|CallAiInsights)"
+         r"\.Read\.All", "user_data", Severity.HIGH, "read what was said in their meetings"),
+        (r"OnlineMeetingArtifact\.Read\.All", "user_data", Severity.MEDIUM, "read who attended their meetings"),
+        (r"Group-Conversation\.(Read|ReadWrite)\.All", "user_data", Severity.HIGH, "read the conversations of their groups"),
         (r"AiEnterpriseInteraction\.Read", "user_data", Severity.HIGH, "read what they asked Copilot"),
         (r"Notes\.(Read|ReadWrite)(\.All)?", "user_data", Severity.HIGH, "read their notebooks"),
         ("|".join(re.escape(n) for n in sorted({
             *TIER0_GRAPH_PERMISSIONS, "Directory.AccessAsUser.All", "Directory.ReadWrite.All", "User.ReadWrite.All",
-            "Group.ReadWrite.All", "GroupMember.ReadWrite.All"}))
-         + r"|Policy\.ReadWrite\.[A-Za-z]+|DeviceManagement[A-Za-z]+\.(ReadWrite|PrivilegedOperations)\.All",
+            "Group.ReadWrite.All", "GroupMember.ReadWrite.All", "DelegatedPermissionGrant.ReadWrite.All", "Application.ReadUpdate.All",
+            "AgentIdentityBlueprint.AddRemoveCreds.All", "User-PasswordProfile.ReadWrite.All", "User.ReadUpdate.All",
+            "User.ManageIdentities.All", "User.EnableDisableAccount.All", "Domain-InternalFederation.ReadWrite.All",
+            "Organization.ReadWrite.All", "PublicKeyInfrastructure.ReadWrite.All", "Synchronization.ReadWrite.All",
+            "EntitlementManagement.ReadWrite.All", "LifecycleWorkflows.ReadWrite.All", "RoleManagement-Authorization.ReadWrite.All"}))
+         + r"|Policy\.ReadWrite\.[A-Za-z]+|DeviceManagement[A-Za-z]+\.(ReadWrite|PrivilegedOperations)\.All"
+         r"|(RoleManagement|RoleManagementPolicy|RoleAssignmentSchedule|RoleEligibilitySchedule|PrivilegedAccess"
+         r"|PrivilegedAssignmentSchedule|PrivilegedEligibilitySchedule)\.ReadWrite\.[A-Za-z]+|UserAuthMethod-[A-Za-z]+\.ReadWrite\.All",
          "user_power", Severity.HIGH, "change the tenant with the rights of whoever signs in, an administrator included"),
+        (r"DeviceLocalCredential\.Read\.All|BitlockerKey\.Read\.All", "user_power", Severity.HIGH,
+         "read the local administrator passwords or the disk recovery keys the user can read"),
+        (r"eDiscovery\.(Read|ReadWrite)\.All", "user_power", Severity.HIGH, "read the eDiscovery cases of an administrator who signs in"),
     ),
     EXCHANGE_ONLINE_APP_ID: (
         *_MAIL_SCOPES,
-        (r"Exchange\.Manage", "user_power", Severity.HIGH, "administer Exchange Online as an administrator who signs in"),
+        (r"Exchange\.(Manage|ManageV2|AdminAPI\.Manage)", "user_power", Severity.HIGH, "administer Exchange Online as an administrator who signs in"),
     ),
     SHAREPOINT_ONLINE_APP_ID: (
-        (r"AllSites\.(Read|Write|Manage|FullControl)|MyFiles\.(Read|Write)|Sites\.Search\.All", "user_data", Severity.HIGH,
+        (r"AllSites\.FullControl", "user_power", Severity.HIGH,
+         "control the files and sites they can open, and administer SharePoint as an administrator who signs in"),
+        (r"AllSites\.(Read|Write|Manage)|MyFiles\.(Read|Write)|Sites\.Search\.All", "user_data", Severity.HIGH,
          "open the files and sites they can open"),
     ),
     ARM_APP_ID: (
@@ -186,9 +199,14 @@ _CONSENT_REACH: dict[str, tuple[tuple[str, str, Severity, str], ...]] = {
     ),
 }
 _CONSENT_APIS = {MS_GRAPH_APP_ID: "Microsoft Graph", ARM_APP_ID: "Azure Resource Manager", **RESOURCE_APIS}
-_SCOPE_WRITES = re.compile(r"write|send|manage|fullcontrol|accessasuser|full_access|import|user_impersonation|privileged", re.IGNORECASE)
+_SCOPE_WRITES = re.compile(r"write|send|edit|update|creds|enable|manage|fullcontrol|accessasuser|full_access|import|user_impersonation|privileged", re.IGNORECASE)
 _ONLY_SIGN_IN = {s.lower() for s in SIGN_IN_SCOPES}  # not worth a line
 _FEW_USERS = 100  # an app only so many users can sign in to, assigned one by one, is one level lower
+# Mail clients that run on the user's device, from the list Microsoft keeps for its consent policies: their tokens are usually there,
+# not at the vendor. Spark is on that list too, and is judged as any other: where it keeps the tokens was not verified
+_DEVICE_MAIL_CLIENTS = {
+    "f8d98a96-0999-43f5-8af3-69971c7bb423", "e9a7fea1-1cc0-4cd9-a31b-9137ca5deedd", "8acd33ea-7197-4a96-bc33-d7cc7101262f",
+    "2cee05de-2b8f-45a2-8289-2a06ca32c4c8", "9e5f94bc-e8a4-4e73-b8be-63364c29d753"}  # Apple Mail, eM Client, Samsung, Android, Thunderbird
 
 AZURE_ACCESS_CONTROL_ROLES = {"Owner", "User Access Administrator", "Role Based Access Control Administrator"}
 MULTI_TENANT_AUDIENCES = {"AzureADMultipleOrgs", "AzureADandPersonalMicrosoftAccount"}
@@ -1355,7 +1373,7 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
         writes = [f"{p['permission']} ({p['api']})" for p in perms if p["write"]]
         listed = [f"{p['permission']} ({p['api']})" for p in perms]
         reach = [p["why"] for p in perms if p["why"]]
-        siblings = sorted(n for n in by_vendor[vendor] if n != entity.display_name)
+        siblings = _siblings(by_vendor[vendor], entity)
         out.append(ctx.finding(
             entity, "NHI-PERM-004",
             category=FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS,
@@ -1399,6 +1417,41 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
     return out
 
 
+def _siblings(names: list[str], entity: NHIEntity) -> list[str]:
+    """The other apps of the vendor, for the text and the evidence of each: a list with a limit, or a thousand apps would
+    write a million names."""
+    others = sorted(n for n in names if n != entity.display_name)
+    return others if len(others) <= _LISTED else [*others[:_LISTED], f"{len(others) - _LISTED} more"]
+
+
+def _who_can_sign_in(ctx: RuleContext, entity: NHIEntity) -> tuple[Optional[bool], Optional[int], Optional[int], str]:
+    """Whether the app requires an assignment, how many users and groups hold one, and the words for it. The numbers are None
+    unless every assignment was read and understood: one that names nobody, or a type nobody knows, may be a group."""
+    a = entity.record.assignments if entity.record else None
+    required = a.assignment_required if a is not None and a.status is SectionStatus.READ else None
+    rows = (ctx.snap.app_assignments or {}).get(entity.entity_id) or []
+    users = groups = None
+    if required is not None and a.total == (a.users or 0) + (a.groups or 0) + (a.service_principals or 0) \
+            and all(isinstance(r.get("principalId"), str) and r["principalId"].strip() for r in rows):
+        users, groups = a.users, a.groups
+    if not entity.is_enabled:
+        who = "The app is disabled: nobody can sign in to it until it is enabled again."
+    elif required is None:
+        who = "Whether the app requires an assignment was not read, so any user may be able to sign in to it."
+    elif not required:
+        who = "The app requires no assignment: every user of the tenant can sign in to it."
+    elif users is None:
+        who = "The app requires an assignment, but not all of those who hold one could be read."
+    elif groups:
+        who = (f"The app requires an assignment: {users} user(s) and the members of {groups} group(s) assigned to it can sign in, "
+               "and Global Administrators.")
+    elif users:
+        who = f"The app requires an assignment, and {users} user(s) hold one: only they can sign in to it, and Global Administrators."
+    else:
+        who = "The app requires an assignment and no user holds one: only Global Administrators can sign in to it."
+    return required, users, groups, who
+
+
 def _consented_for_all(ctx: RuleContext, sp_id: str) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """The delegated permissions an administrator consented for every user: those that open data or power, judged one by
     one, and the others, which are named and not judged."""
@@ -1406,10 +1459,10 @@ def _consented_for_all(ctx: RuleContext, sp_id: str) -> tuple[list[dict[str, Any
     if api_of is None:
         api_of = ctx.cache["api_of"] = {sp["id"]: (sp.get("appId"), sp.get("displayName")) for sp in ctx.snap.service_principals}
     judged: list[dict[str, Any]] = []
-    others: list[dict[str, str]] = []
+    others: dict[tuple[str, str], dict[str, str]] = {}
     for g in ctx.consents.get(sp_id, {}).get("all_users", []):
         app_id, api_name = api_of.get(g.get("resourceId"), (None, None))
-        for scope in dict.fromkeys((g.get("scope") or "").split()):
+        for scope in {s.lower(): s for s in (g.get("scope") or "").split()}.values():
             for pattern, impact, sev, why in _CONSENT_REACH.get(app_id, ()):
                 if re.fullmatch(pattern, scope, re.IGNORECASE):
                     judged.append({"api": _CONSENT_APIS[app_id], "permission": scope, "write": bool(_SCOPE_WRITES.search(scope)),
@@ -1417,11 +1470,11 @@ def _consented_for_all(ctx: RuleContext, sp_id: str) -> tuple[list[dict[str, Any
                     break
             else:
                 if app_id != MS_GRAPH_APP_ID or scope.lower() not in _ONLY_SIGN_IN:
-                    others.append({"api": _CONSENT_APIS.get(app_id) or api_name or "unknown", "api_id": str(g.get("resourceId")),
-                                   "permission": scope})
+                    api_id = str(g.get("resourceId"))
+                    others[api_id, scope.lower()] = {"api": _CONSENT_APIS.get(app_id) or api_name or "unknown", "api_id": api_id,
+                                                     "permission": scope}
     judged.sort(key=lambda p: (-p["severity"].rank, p["api"], p["permission"], p["grant_id"]))
-    others.sort(key=lambda p: (p["api"], p["api_id"], p["permission"]))
-    return judged, others
+    return judged, sorted(others.values(), key=lambda p: (p["api"], p["api_id"], p["permission"]))
 
 
 def _narrow_consents(ctx: RuleContext, sp_id: str, judged: list[dict[str, Any]]) -> list[str]:
@@ -1449,6 +1502,7 @@ def _narrow_consents(ctx: RuleContext, sp_id: str, judged: list[dict[str, Any]])
     owasp=("NHI3:2025", "NHI5:2025"),
 )
 def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFinding]:
+    not_judged: list[str] = ctx.cache.setdefault("consents_not_judged", [])
     entities = [e for e in _sp_entities(ctx) if is_third_party(e)]
     by_vendor: dict[str, list[str]] = defaultdict(list)
     for e in entities:
@@ -1458,32 +1512,25 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
     for entity in entities:
         perms, others = _consented_for_all(ctx, entity.entity_id)
         if not perms:
+            if others:
+                not_judged.append(entity.app_id or entity.entity_id)
             continue
         sev = max((p["severity"] for p in perms), key=lambda s: s.rank)
-        # who can sign in to the app: the consent covers everybody, an assignment can narrow it
-        a = entity.record.assignments if entity.record else None
-        read = a is not None and a.status is SectionStatus.READ
-        required = a.assignment_required if read else None
-        few = required is True and a.groups == 0 and a.users is not None and a.users <= _FEW_USERS
-        if few:
+        # who can sign in to the app: the consent covers everybody, an assignment can narrow it. It says less when the app takes
+        # the rights of who signs in: a tool for three administrators is the worst case, not the best
+        required, users, groups, who = _who_can_sign_in(ctx, entity)
+        few = required and groups == 0 and users is not None and users <= _FEW_USERS
+        on_device = str(entity.app_id).lower() in _DEVICE_MAIL_CLIENTS
+        if (few or on_device) and all(p["impact"] == "user_data" for p in perms):
             sev = _LOWER.get(sev, sev)
-            who = (f"The app requires an assignment, and {a.users} user(s) hold one: only they can sign in to it."
-                   if a.users else "The app requires an assignment and no user holds one: today nobody can sign in to it.")
-        elif required is True:
-            who = (f"The app requires an assignment: {a.users or 0} user(s) and the members of {a.groups or 0} group(s) assigned to it "
-                   "can sign in.")
-        elif required is False:
-            who = "The app requires no assignment: every user of the tenant can sign in to it."
-        else:
-            who = "Whether the app requires an assignment was not read, so any user may be able to sign in to it."
         vendor = entity.raw_metadata.get("appOwnerOrganizationId")
         publisher = entity.raw_metadata.get("verifiedPublisher")
-        listed = list(dict.fromkeys(f"{p['permission']} ({p['api']})" for p in perms))
+        listed = list({(p["api"], p["permission"].lower()): f"{p['permission']} ({p['api']})" for p in perms}.values())
         writes = list(dict.fromkeys(f"{p['permission']} ({p['api']})" for p in perms if p["write"]))
         changes = {p["why"] for p in perms if p["write"]}
         reach = [re.sub(r"^(read|open) ", r"\1 and change ", why) if why in changes else why
                  for why in dict.fromkeys(p["why"] for p in perms)]
-        siblings = sorted(n for n in by_vendor[vendor] if n != entity.display_name)
+        siblings = _siblings(by_vendor[vendor], entity)
         own = ctx.consents[entity.entity_id]["users"]
         out.append(ctx.finding(
             entity, "NHI-PERM-005",
@@ -1493,15 +1540,20 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                   + (f" and {len(listed) - 3} more" if len(listed) > 3 else ""),
             description=(
                 f"'{entity.display_name}' is published by another organization (tenant {vendor}"
-                + (f", verified publisher {publisher}" if publisher else ", no verified publisher") + "), and an "
-                f"administrator consented to {len(listed)} delegated permission(s) of it for every user of this tenant. For "
+                + (f", verified publisher {publisher}" if publisher else ", no verified publisher") + "). "
+                f"{len(listed)} delegated permission(s) that open data or power are consented to it for every user of this tenant. For "
                 f"each user who signs in, the app can {'; '.join(reach)}. {who}"
             ),
             attack_path_context=(
-                "The vendor can keep the tokens of the users who signed in to its app and renew them while they are away: Microsoft "
-                "says to assume it with any delegated permission. If the vendor is breached, whoever takes those "
-                "tokens reaches the data of each of those users, within what each can open, with no new sign-in and no consent "
-                "prompt. How many users signed in is not known from here."
+                ("This is a mail client from Microsoft's list of the common ones: it runs on the user's device and usually keeps its "
+                 "tokens there. What is at risk is a compromised version of the app, or a lost device, more than the vendor's servers. "
+                 "How many users signed in is not known from here."
+                 if on_device else
+                 "An app of a vendor can keep the tokens of the users who signed in and renew them while they are away: Microsoft says to "
+                 "assume it with any delegated permission. If it keeps them on the vendor's servers, a breach there hands over the tokens "
+                 "and the app's own credentials that renew them: whoever takes both reaches the data of each of those users, within what "
+                 "each can open, with no new sign-in and no consent prompt. Where the tokens are kept, and how many users signed in, is "
+                 "not known from here.")
                 + (f" The same vendor also publishes {', '.join(siblings)} in this tenant." if siblings else "")
                 + (" The app is disabled, so its tokens cannot be renewed until someone enables it." if not entity.is_enabled else "")
             ),
@@ -1509,14 +1561,15 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                 "# 1. Ask the vendor which of these permissions the service needs, and why.",
                 "# 2. Take back the consent for every user. As written, each line leaves the sign-in at most, and removes the",
                 "#    permissions not judged too: an administrator then consents again to the ones the service needs. The",
-                "#    integration stops working until then:",
+                "#    integration stops working until then. Where the tenant lets users consent by themselves, they can do it again:",
                 *(_hold(line) for line in _narrow_consents(ctx, entity.entity_id, perms)[:_LISTED]),
                 *([f"#    Users with a consent of their own to this app: {len(own)}. It stays until it is removed too."] if own else []),
                 "# 3. Let only the people who use it sign in. Assign them first, or they are locked out:",
                 _hold(f"az ad sp update --id {entity.entity_id} --set appRoleAssignmentRequired=true"),
                 "# 4. If the service is no longer used, disable it. This is reversible with accountEnabled=true:",
                 _hold(f"az ad sp update --id {entity.entity_id} --set accountEnabled=false"),
-                "# Access tokens already issued stay valid until they expire, usually within 90 minutes.",
+                "# Access tokens already issued stay valid until they expire: usually within 90 minutes, up to 28 hours for the apps that",
+                "# use continuous access evaluation.",
             ]),
             evidence={
                 "vendor_tenant_id": vendor,
@@ -1525,8 +1578,8 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                                 for p in perms],
                 "write_permissions": writes,
                 "assignment_required": required,
-                "assigned_users": a.users if read else None,
-                "assigned_groups": a.groups if read else None,
+                "assigned_users": users,  # None: not read, or not all of it
+                "assigned_groups": groups,
                 "users_with_own_consent": len(own),
                 "permissions_not_judged": others[:_LISTED],
                 "permissions_not_judged_count": len(others),

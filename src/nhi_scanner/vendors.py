@@ -50,6 +50,8 @@ class VendorApp:
     # what those consents open, when they open data or power: the finding and its permissions
     consent_finding: Optional[SecurityFinding] = None
     consented: list[VendorPermission] = field(default_factory=list)
+    # False when the rule did not run: consents not read, or a scan made by a version without the rule
+    consents_judged: bool = True
     # False when Exchange Online or SharePoint Online refused: the permissions above are then only a part
     all_apis_read: bool = True
 
@@ -116,6 +118,7 @@ def vendor_view(payload: ZetahScanPayload) -> list[Vendor]:
             delegated_read=e.record is not None and e.record.delegated_permissions.status is not SectionStatus.NOT_READ,
             consent_finding=consents_of.get(e.entity_id),
             consented=_permissions(consents_of.get(e.entity_id)),
+            consents_judged=CONSENT_RULE in payload.metadata.rules_evaluated,
             all_apis_read=all_apis_read,
         ))
     for v in vendors.values():
@@ -136,7 +139,9 @@ def summary_line(vendors: list[Vendor]) -> Optional[str]:
     apps = sum(len(v.apps) for v in vendors)
     found = f"{apps} third-party app(s) from {len(vendors)} vendor(s)"
     consented = sum(1 for v in vendors if any(a.consent_finding for a in v.apps))
-    for_all = f" {consented} vendor(s) can reach the data of every user who signs in to their apps." if consented else ""
+    for_all = (f" {consented} vendor(s) can reach the data, or use the rights, of every user who signs in to their apps." if consented else
+               " What the consents for every user open was not judged in this scan."
+               if any(a.delegated_all_users and not a.consents_judged for v in vendors for a in v.apps) else "")
     if all(a.permissions is None for v in vendors for a in v.apps):
         return f"{found}. Their application permissions were not read in this scan, so what they can do by themselves is unknown.{for_all}"
     exposed = [v for v in vendors if any(a.finding for a in v.apps)]

@@ -240,7 +240,7 @@ def test_the_view_groups_by_vendor_tenant_most_exposed_first():
     assert apps_exposed_if(payload, "not-a-vendor") == []
     assert summary_line(vendors) == ("4 third-party app(s) from 3 vendor(s); 1 vendor(s) hold tenant-wide "
                                      "application permissions, with 3 permission(s) that can write or send. 1 vendor(s) "
-                                     "can reach the data of every user who signs in to their apps.")
+                                     "can reach the data, or use the rights, of every user who signs in to their apps.")
 
 
 def test_no_third_party_apps_means_no_pdf_section(tmp_path):

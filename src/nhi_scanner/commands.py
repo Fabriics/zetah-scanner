@@ -102,7 +102,7 @@ _REST = re.compile(
     r'\{"@odata\.id":"directoryObjects/<(OWNER|SPONSOR)_OBJECT_ID>"\}', re.ASCII)
 # What only signs a user in and opens no data of the organization: all that a command may write in a consent. A longer list, in
 # a payload somebody changed or older than the tenant, would give an app a permission instead of taking one away
-SIGN_IN_SCOPES = ("openid", "profile", "email", "offline_access", "User.Read", "User.ReadBasic.All")
+SIGN_IN_SCOPES = ("openid", "profile", "email", "offline_access", "User.Read")
 _SIGN_IN = "|".join(re.escape(s) for s in SIGN_IN_SCOPES)
 _REST_HELD = re.compile(rf'PATCH oauth2PermissionGrants/[\w-]+ \{{"scope":"({_SIGN_IN})( ({_SIGN_IN}))*"\}}', re.ASCII)
 # Written only commented out: they take something away, or need a value first
@@ -226,9 +226,10 @@ def _is_safe(line: str, commands: dict[tuple[str, ...], _Options]) -> bool:
             return False
     if name == ("rest",):
         (method,), (url,), body = given["--method"], given["--url"], given.get("--body", [""])[0]
-        call = f"{method} {url.removeprefix(_GRAPH)} {body.replace(_GRAPH, '', 1)}"
-        # a PATCH passes only among the held ones: the live ones do not have that method
-        return url.startswith(_GRAPH) and any(shape.fullmatch(call) for shape in (_REST, _REST_HELD))
+        call = f"{method} {url.removeprefix(_GRAPH)} "
+        # a PATCH passes only among the held ones: the live ones do not have that method. Its body is judged as it is written
+        return url.startswith(_GRAPH) and (_REST.fullmatch(call + body.replace(_GRAPH, "", 1)) is not None
+                                           or _REST_HELD.fullmatch(call + body) is not None)
     return True
 
 

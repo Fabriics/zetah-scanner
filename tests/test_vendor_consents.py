@@ -1,16 +1,18 @@
-"""Third-party apps consented for every user (NHI-PERM-005): the vendor holds the tokens of whoever signed in."""
+"""Third-party apps consented for every user (NHI-PERM-005): the vendor can hold the tokens of whoever signed in."""
 
 import json
 from datetime import datetime, timezone
 
 import pytest
+from pypdf import PdfReader
 
+from src.nhi_scanner import rules
 from src.nhi_scanner.commands import BLOCKED, is_safe_held, is_safe_live, safe_remediation
 from src.nhi_scanner.demo import DEMO_TENANT_ID, build_demo_snapshot
 from src.nhi_scanner.engine import run_scan
 from src.nhi_scanner.models import Severity, ZetahScanPayload
 from src.nhi_scanner.pdf_report import write_pdf_report
-from src.nhi_scanner.vendors import vendor_view
+from src.nhi_scanner.vendors import summary_line, vendor_view
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
 VENDOR = "99999999-0000-4000-8000-00000000beef"
@@ -118,11 +120,13 @@ def test_an_unknown_api_is_named_and_not_judged():
 @pytest.mark.parametrize("required, assigned, severity, words", [
     (False, ["User"], Severity.HIGH, "every user of the tenant can sign in"),
     (True, ["User"] * 3, Severity.MEDIUM, "3 user(s) hold one"),
-    (True, [], Severity.MEDIUM, "nobody can sign in"),
+    (True, [], Severity.MEDIUM, "only Global Administrators can sign in"),
     (True, ["User"] * 100, Severity.MEDIUM, "100 user(s) hold one"),
-    (True, ["User"] * 101, Severity.HIGH, "101 user(s) and the members of 0 group(s)"),
+    (True, ["User"] * 101, Severity.HIGH, "101 user(s) hold one"),
     (True, ["User", "Group"], Severity.HIGH, "1 user(s) and the members of 1 group(s)"),
     (None, ["User"], Severity.HIGH, "was not read"),
+    (True, ["User", "Something new"], Severity.HIGH, "not all of those who hold one could be read"),
+    (True, ["User", "ServicePrincipal"], Severity.MEDIUM, "1 user(s) hold one"),
 ])
 def test_who_can_sign_in_is_told_and_counts(required, assigned, severity, words):
     f = found(snapshot(required=required, assigned=assigned))
@@ -136,6 +140,46 @@ def test_an_assignment_that_was_not_read_never_lowers():
     assert f.severity is Severity.HIGH and f.evidence["assignment_required"] is None and "was not read" in f.description
 
 
+@pytest.mark.parametrize("api, scope", [(GRAPH, "RoleManagement.ReadWrite.Directory"), (AZURE, "user_impersonation"), (EXCHANGE, "Exchange.Manage"),
+                                        (SHAREPOINT, "AllSites.FullControl"), (GRAPH, "DeviceLocalCredential.Read.All")])
+def test_few_administrators_are_not_a_smaller_risk(api, scope):
+    """What the app takes is the rights of who signs in: a tool for three administrators is the worst case."""
+    snap = snapshot(scope, api=api, required=True, assigned=["User"] * 3)
+    assert found(snap).severity is Severity.HIGH
+    consent(snap, "Mail.Read")
+    assert found(snap).severity is Severity.HIGH
+
+
+def test_a_mail_client_on_the_device_is_told_as_one():
+    def client(app_id, scope="IMAP.AccessAsUser.All offline_access"):
+        snap = snapshot(scope)
+        next(sp for sp in snap.service_principals if sp["id"] == "sp-crm")["appId"] = app_id
+        return found(snap)
+    thunderbird = client("9E5F94BC-e8a4-4e73-b8be-63364c29d753")
+    assert thunderbird.severity is Severity.MEDIUM and "runs on the user's device" in thunderbird.attack_path_context
+    assert "vendor's servers, a breach" not in thunderbird.attack_path_context
+    other = client("app-crm")
+    assert other.severity is Severity.HIGH and "If it keeps them on the vendor's servers, a breach" in other.attack_path_context
+    assert client("9e5f94bc-e8a4-4e73-b8be-63364c29d753", "Mail.Read Directory.AccessAsUser.All").severity is Severity.HIGH
+
+
+def test_what_is_not_known_is_told_even_alone():
+    payload = run_scan(snapshot("Tasks.Read"), now=NOW)
+    told = [w for w in payload.metadata.collection_warnings if w.startswith("Consented for every user, and not judged:")]
+    assert len(told) == 1 and "1 third-party app(s)" in told[0] and "app-crm" in told[0]
+    assert not [w for w in run_scan(snapshot("openid User.Read"), now=NOW).metadata.collection_warnings if "not judged" in w]
+
+
+@pytest.mark.parametrize("assigned", [["User"], []])
+@pytest.mark.parametrize("nobody", [None, "", " ", 7])
+def test_an_assignment_that_names_nobody_never_lowers(assigned, nobody):
+    snap = snapshot(required=True, assigned=assigned)
+    snap.app_assignments["sp-crm"].append({"principalId": nobody, "principalType": "Group"})
+    f = found(snap)
+    assert f.severity is Severity.HIGH and "not all of those who hold one could be read" in f.description
+    assert f.evidence["assignment_required"] is True and f.evidence["assigned_users"] is None and f.evidence["assigned_groups"] is None
+
+
 def test_without_the_consents_the_rule_does_not_run():
     snap = snapshot()
     snap.delegated_permission_grants = None
@@ -147,6 +191,7 @@ def test_a_disabled_app_and_the_consents_of_single_users_are_told():
     snap = snapshot(enabled=False)
     consent(snap, "Mail.Read", user="u-1")
     f = found(snap)
+    assert "nobody can sign in to it until" in f.description and "every user of the tenant can" not in f.description
     assert "disabled" in f.attack_path_context and f.evidence["users_with_own_consent"] == 1 and "consent of their own to this app: 1." in f.remediation_cli
 
 
@@ -163,7 +208,8 @@ def test_the_commands_are_held_and_only_take_away():
 
 @pytest.mark.parametrize("body", [
     '{"scope":"Directory.ReadWrite.All"}', '{"scope":"openid Mail.Read"}', '{"scope":"openid","consentType":"AllPrincipals"}',
-    '{"scope":""}', '{"scope":"openid  profile"}', '{"scope":"openid\\u0020Mail.Read"}', "",
+    '{"scope":""}', '{"scope":"User.ReadBasic.All"}', '{"scope":"https://graph.microsoft.com/v1.0/openid"}',
+    '{"scope":"openid  profile"}', '{"scope":"openid\\u0020Mail.Read"}', "",
 ])
 def test_a_changed_payload_cannot_have_a_permission_given(body):
     command = f"az rest --method PATCH --url https://graph.microsoft.com/v1.0/oauth2PermissionGrants/g-1 --body '{body}'"
@@ -205,3 +251,31 @@ def test_the_same_consent_twice_is_told_once():
     consent(snap, "Mail.Read")
     f = found(snap)
     assert f.title.count("Mail.Read") == 1 and len(f.evidence["permissions"]) == 2
+
+
+def test_two_spellings_are_one_permission():
+    snap = snapshot("Mail.Read mail.read Tasks.Read")
+    consent(snap, "tasks.read MAIL.READ")
+    f = found(snap)
+    assert "1 delegated permission(s) that open data or power" in f.description and f.evidence["permissions_not_judged_count"] == 1
+
+
+def test_a_scan_of_a_version_without_the_rule_says_so(tmp_path, monkeypatch):
+    with monkeypatch.context() as older:
+        older.setattr(rules, "RULES", [r for r in rules.RULES if r.rule_id != RULE])
+        payload = ZetahScanPayload.model_validate_json(run_scan(snapshot(), now=NOW).model_dump_json())
+    assert RULE not in payload.metadata.rules_evaluated
+    assert "was not judged in this scan" in summary_line(vendor_view(payload))
+    write_pdf_report(payload, tmp_path / "r.pdf")
+    text = " ".join(" ".join(page.extract_text() for page in PdfReader(tmp_path / "r.pdf").pages).split())
+    assert "not in the version that made this scan" in text and "Not judged in this scan" in text
+    assert "delegated consents not available" not in text
+
+
+def test_a_vendor_with_a_thousand_apps_does_not_write_a_million_names():
+    snap = snapshot()
+    crm = next(sp for sp in snap.service_principals if sp["id"] == "sp-crm")
+    snap.service_principals += [{**crm, "id": f"sp-{i}", "appId": f"app-{i}", "displayName": f"other {i:03}"} for i in range(60)]
+    f = found(snap)
+    assert len(f.evidence["other_apps_from_vendor"]) == 51 and f.evidence["other_apps_from_vendor"][-1] == "10 more"
+    assert "other 049, 10 more in this tenant" in f.attack_path_context and "other 050" not in f.attack_path_context

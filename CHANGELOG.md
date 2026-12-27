@@ -49,9 +49,9 @@ again, the least permission it needs and what to look for in the answer. The cal
 sign-in of whoever repeats them. They hold no secret, and the scanner does not run them. They are in the JSON payload and,
 for the road a finding tells, in the PDF.
 
-**A vendor that holds your users' tokens.** New rule `NHI-PERM-005`: a third-party app whose delegated permissions an
-administrator consented for every user, on Microsoft Graph, Exchange Online, SharePoint Online or Azure. Such an app needs no
-permission of its own: it keeps the tokens of whoever signed in, and a breach at the vendor reaches the data of each of them.
+**A vendor that can hold your users' tokens.** New rule `NHI-PERM-005`: a third-party app whose delegated permissions are
+consented for every user, on Microsoft Graph, Exchange Online, SharePoint Online or Azure. Such an app needs no
+permission of its own: it can keep the tokens of whoever signed in, and a breach at the vendor then reaches the data of each.
 `offline_access` does not have to be in the consent, because Microsoft says to assume it with any delegated permission. The
 finding says who can sign in to the app, names the permissions it does not judge, and suggests, commented out, the call that takes each
 consent back to the sign-in. The page of the vendors shows it too. No new permission or read is needed.
