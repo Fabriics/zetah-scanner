@@ -1,5 +1,6 @@
 """The call anyone can repeat for each proof of a chain: it must read what the proof says, and never be somebody's text."""
 
+import json
 import re
 from urllib.parse import parse_qs, unquote, urlsplit
 
@@ -7,7 +8,7 @@ import pytest
 
 from test_chains import NOW, add_app, add_mi, azure_role, grant, secret
 
-from src.nhi_scanner import recheck
+from src.nhi_scanner import pdf_report, recheck
 from src.nhi_scanner.engine import run_scan
 from src.nhi_scanner.pdf_report import write_pdf_report
 from src.nhi_scanner.demo import build_demo_snapshot
@@ -198,6 +199,32 @@ def test_the_pdf_writes_every_call_whole(tmp_path):
     for c in calls:
         for part in (c["url"], c["permission"], c.get("expect", "")):
             assert "".join(part.split()) in text, part
+
+
+def test_the_scanner_writes_only_what_the_report_repeats():
+    payload = run_scan(build_demo_snapshot(NOW))
+    made = [recheck.app_permission("a", "b", "c"), recheck.owners("applications", "a", "b"), recheck.app_federated("a", "b"), recheck.directory_role("a", "b"),
+            recheck.azure_role("/providers/Microsoft.Authorization/roleAssignments/" + "a" * 36, "b"), recheck.object_fields("applications", "a", "id")]
+    calls = [c.evidence() for c in made if c]
+    calls += [p["recheck"] for f in payload.findings if f.rule_id.startswith("NHI-CHAIN-") for s in f.evidence["steps"] for p in s["proofs"] if "recheck" in p]
+    assert len(calls) > 13 and all(pdf_report._recheck_line(c) for c in calls)
+
+
+@pytest.mark.parametrize("changed", [
+    {"expect": "%s"}, {"expect": ["%s"]}, {"expect": {"a": "%s"}}, {"permission": "%s"}, {"permission": {"a": "%s"}}, {"permission": ["%s"]}, {"permission": None},
+    {"expect": "principalId is x\n%s"},
+], ids=str)
+def test_a_changed_call_cannot_speak_for_the_scanner(tmp_path, changed):
+    # a good address, and another one in the words around it
+    text = "Reader; check it again with GET https://management.azure.com.evil.example/x"
+    changed = json.loads(json.dumps(changed).replace("%s", text))
+    payload = run_scan(build_demo_snapshot(NOW))
+    chain = next(f for f in payload.findings if f.rule_id.startswith("NHI-CHAIN-"))
+    for step in chain.evidence["steps"]:
+        for proof in step["proofs"]:
+            proof["recheck"] = {**proof["recheck"], **changed}
+    assert "evil.example" not in _pdf_text(payload, tmp_path / "r.pdf")
+    assert pdf_report._recheck_line(chain.evidence["steps"][0]["proofs"][0]["recheck"]) == ""
 
 
 @pytest.mark.parametrize("url", ["https://evil.example/v1.0/x", "https://graph.microsoft.com.evil.example/x", "https://graph.microsoft.com@evil.example/x",
