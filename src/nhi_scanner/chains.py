@@ -26,6 +26,10 @@ that proves it. A door is proven to exist, never to have been used. A step that 
 show is marked as not proven and says what would have to be true; a chain with such a step is reported as possible,
 one severity lower.
 
+A finding tells one chain, and lists the other roads: the ones still open once the link it says to remove is gone. There
+is one for each first link and goal, because the first link is where a chain is cut: removing them all closes the identity.
+Two chains that share the first link and the goal, and part later, are told once.
+
 Role assignments at management-group scope are not followed down to the subscriptions under them (the hierarchy
 is not read): chains through them are missed, never invented. The same holds for the blueprint of Entra Agent ID, whose
 credentials act for the agents created from it: that link is not followed yet. Those gaps hold for every scan; reads that were
@@ -75,6 +79,7 @@ TENANT_DATA = "tenant_data"
 # Each goal is searched on its own, so an identity that already holds one (Owner of a subscription) still leads to
 # another (tenant takeover through a managed identity under it). NHI-CHAIN-001 tells the tenant one first.
 GOALS = (TENANT_TAKEOVER, AZURE_TAKEOVER, TENANT_DATA)
+TAKEOVERS = (TENANT_TAKEOVER, AZURE_TAKEOVER)  # the goals of NHI-CHAIN-001
 
 # What an AI agent reads that a stranger can write: mail, files, sites, chats. Reading them is what makes it steerable.
 UNTRUSTED_INPUT_PERMISSIONS = frozenset(r.AGENT_BROAD_READ_PERMISSIONS)
@@ -104,6 +109,11 @@ DATA_RESOURCE_PERMISSIONS: dict[str, frozenset[str]] = {
 }
 # Azure scopes whose Owner or User Access Administrator holds a whole subscription or more.
 _TAKEOVER_LEVELS = {"root", "management_group", "subscription"}
+
+# The other roads of a finding: how many are written out in full (the total is always given), and how many links a scan may
+# look at to find a way around an identity that the shortest way passes through twice.
+MAX_OTHER_ROADS = 10
+DETOUR_BUDGET = 200_000
 
 # Ids go into commands only in the shape Microsoft gives them (never starting with "-", which az would read as an
 # option); anything else leaves the step without a command.
@@ -553,6 +563,24 @@ def _walk(facts: _Facts, family: str, door: Step, path: list[Step], here: str, d
     return Chain(door, tuple([door, *path, facts.goals[here][family]]), ())
 
 
+@dataclass
+class _Search:
+    """What the search for chains leaves for the search for the other roads."""
+    facts: _Facts
+    max_hops: int
+    # goal -> what _reaches gives, with the proven links alone and with all of them
+    ways: dict[str, dict[bool, tuple[dict[str, int], dict[str, Step], dict[str, bool]]]] = field(default_factory=dict)
+    nearest: dict[tuple[str, str, bool], list[str]] = field(default_factory=dict)
+    budget: int = DETOUR_BUDGET
+    cut_short: bool = False  # a detour of the finding at hand was not searched to the end
+
+
+def _told(found: list[Chain]) -> Chain:
+    """One chain out of the same road seen from each door: a proven one first, then the most realistic door."""
+    best = min(range(len(found)), key=lambda k: (not found[k].proven, k))
+    return Chain(found[best].door, found[best].steps, tuple(f.door.how for k, f in enumerate(found) if k != best))
+
+
 def find_chains(ctx: r.RuleContext) -> dict[str, dict[str, Chain]]:
     """Entry identity -> goal -> its shortest chain, told from a door that makes it proven if one does, else from
     the most realistic door. Cached on the context."""
@@ -561,11 +589,13 @@ def find_chains(ctx: r.RuleContext) -> dict[str, dict[str, Chain]]:
         return cached
     facts = build_facts(ctx)
     max_hops = max(1, ctx.cfg.chain_max_hops)
+    search = _Search(facts, max_hops)
     steered: dict[str, list[tuple[str, str, Any]]] = {}
     out: dict[str, dict[str, Chain]] = {}
     for family in GOALS:
         dist, nxt, sure = _reaches(ctx, facts, family, max_hops)
-        p_dist, p_nxt, _ = _reaches(ctx, facts, family, max_hops, proven_only=True)
+        p_dist, p_nxt, p_sure = _reaches(ctx, facts, family, max_hops, proven_only=True)
+        search.ways[family] = {True: (p_dist, p_nxt, p_sure), False: (dist, nxt, sure)}
         for x, doors in facts.doors.items():
             found: list[Chain] = []
             for door in doors:
@@ -588,12 +618,218 @@ def find_chains(ctx: r.RuleContext) -> dict[str, dict[str, Chain]]:
                         found.append(_walk(facts, family, door, [], x, d, n))
                         break
             if found:
-                best = min(range(len(found)), key=lambda k: (not found[k].proven, k))  # proven first, then door order
-                c = found[best]
-                out.setdefault(x, {})[family] = Chain(c.door, c.steps,
-                                                      tuple(f.door.how for k, f in enumerate(found) if k != best))
+                out.setdefault(x, {})[family] = _told(found)
     ctx.cache["chains"] = out
+    ctx.cache["chain_search"] = search
     return out
+
+
+# --------------------------------------------------------------------------- #
+# The other roads
+# --------------------------------------------------------------------------- #
+
+
+def _link_key(how: str, ref: Any) -> tuple[str, str]:
+    """What is removed to cut a link: a role assignment, or one ownership (of an app, or of its service principal)."""
+    if isinstance(ref, Step):
+        ends = "(assignment " if how == AZURE_CONTROL else "owner of "
+        return how, next(p.item for p in ref.proofs if (p.source == SRC_AZURE_RBAC if how == AZURE_CONTROL
+                                                        else p.item.startswith(ends)))
+    return how, f"{ref['roleName']} on {ref['scope']} (assignment {ref['id']})"
+
+
+def _links_out(ctx: r.RuleContext, facts: _Facts, x: str) -> dict[tuple[str, str], Any]:
+    """Every link that starts from an identity, by what removes it."""
+    out: dict[tuple[str, str], Any] = {_link_key(OWNS, st): st for st in facts.owns_out.get(x, [])}
+    for ra in ctx.azure_roles.get(x, []):
+        if ra["roleName"] in AZURE_CONTROL_ROLES and _scope_key(ra["scope"]) in facts.under:
+            out[_link_key(AZURE_CONTROL, ra)] = ra
+    return out
+
+
+def _targets(facts: _Facts, how: str, ref: Any) -> list[str]:
+    return [ref.to_id] if how == OWNS else facts.under.get(_scope_key(ref["scope"]), [])
+
+
+def _link_proven(how: str, ref: Any) -> bool:
+    return ref.proven if how == OWNS else _azure_proven(ref)
+
+
+def _detour(ctx: r.RuleContext, s: _Search, x: str, targets: list[str], family: str, proven_only: bool,
+            ends_at_x: bool, back_by_owns: bool) -> Optional[list[tuple[str, str, Any, str]]]:
+    """The shortest way from any of these identities to the goal that does not go through x, or with back_by_owns only on
+    to what x owns: [(from, how, link, to)], with the first entry (None, None, None, start). Only for the few whose
+    shortest way does: level by level, forward, leaving out what is too far from the goal even through x."""
+    dist = s.ways[family][proven_only][0]
+    limit = s.max_hops - 1
+    came: dict[str, tuple[Any, Any, Any]] = {}
+
+    def back(y: str) -> list[tuple[Any, Any, Any, str]]:
+        path = []
+        while True:
+            z, how, ref = came[y]
+            path.append((z, how, ref, y))
+            if z is None:
+                return path[::-1]
+            y = z
+
+    if s.budget < 0:
+        s.cut_short = True
+        return None
+    level = []
+    for y in sorted(set(targets) - {x}):
+        s.budget -= 1
+        if dist.get(y, limit + 1) <= limit:
+            came[y] = (None, None, None)
+            level.append(y)
+    for n in range(limit + 1):
+        for y in level:
+            if dist[y] == 0 and (y != x or ends_at_x):
+                return back(y)
+        following = []
+        for z in level if n < limit else ():
+            for (how, _), ref in sorted(_links_out(ctx, s.facts, z).items(), key=lambda kv: kv[0]):
+                if (proven_only and not _link_proven(how, ref)) or (z == x and how != OWNS):
+                    continue
+                for w in _targets(s.facts, how, ref):
+                    s.budget -= 1
+                    if s.budget < 0:
+                        s.cut_short = True
+                        return None
+                    if w == x and ends_at_x and dist.get(x) == 0:
+                        return back(z) + [(z, how, ref, x)]
+                    if w not in came and (w != x or back_by_owns) and w != z and n + 1 + dist.get(w, limit + 1) <= limit:
+                        came[w] = (z, how, ref)
+                        following.append(w)
+        level = following
+    return None
+
+
+def _onward(ctx: r.RuleContext, s: _Search, x: str, how: str, ref: Any, family: str, proven_only: bool,
+            agent: bool, egress: bool, ends_at_x: bool = False) -> Optional[tuple[str, tuple[Step, ...]]]:
+    """(next identity, links after it) of the shortest way to a goal that starts with this link and is still there when
+    the other links of x are gone."""
+    dist, nxt, sure = s.ways[family][proven_only]
+    limit = s.max_hops - 1
+    if how == OWNS:
+        near = [ref.to_id]
+    else:
+        key = (_scope_key(ref["scope"]), family, proven_only)
+        if key not in s.nearest:  # two are enough: one of them is not x
+            s.nearest[key] = sorted(s.facts.under.get(key[0], []), key=lambda y: (dist.get(y, limit + 1), not sure.get(y), y))[:2]
+        near = s.nearest[key]
+    y = next((y for y in near if y != x), None)
+    if y is None or dist.get(y, limit + 1) > limit:
+        return None
+    # Back through x and out by another of its links, the road falls with that link. Only a steered agent that cannot send a
+    # credential out needs the way back: with a token for itself it uses what it owns. If a door already gives that token,
+    # what it owns is a road of its own.
+    back_by_owns = agent and not egress and all(d.how == AGENT_INPUT for d in s.facts.doors[x])
+    links: list[Step] = []
+    here = y
+    while dist[here] > 0:
+        links.append(nxt[here])
+        here = nxt[here].to_id  # type: ignore[assignment]
+    # a road that ends at x is one only when the caller says so: x may be a goal by a role that is to be removed
+    if all(st.identity_id != x or (back_by_owns and st.how == OWNS) for st in links) and (ends_at_x or here != x):
+        return y, tuple(links)
+    way = _detour(ctx, s, x, _targets(s.facts, how, ref), family, proven_only, ends_at_x, back_by_owns)
+    if way is None:
+        return None
+    return way[0][3], tuple(ln if h == OWNS else _azure_step(ctx, s.facts, z, ln, w) for z, h, ln, w in way[1:])
+
+
+def _own_azure_roles(ctx: r.RuleContext, x: str, proven_only: bool) -> set[tuple[str, str]]:
+    """The roles that make an identity a goal in Azure by itself, by what removes them."""
+    return {_link_key(AZURE_CONTROL, ra) for ra in ctx.azure_roles.get(x, [])
+            if ra["roleName"] in r.AZURE_ACCESS_CONTROL_ROLES and ra["level"] in _TAKEOVER_LEVELS
+            and not (proven_only and _condition_unknown(ra))}
+
+
+def other_roads(ctx: r.RuleContext, told: Chain,
+                families: tuple[str, ...]) -> tuple[list[Chain], list[tuple[str, tuple[str, str]]], bool]:
+    """The chains of the same identity that start with another link than the one that is told, or that reach another goal:
+    (the ones to write out, (goal, first link) of all of them, whether the search was cut short).
+
+    One road for each goal comes before the rest, another goal than the told one first: a long list hides none of them.
+    """
+    find_chains(ctx)
+    s: _Search = ctx.cache["chain_search"]
+    s.cut_short = False
+    x = told.door.identity_id
+    doors = s.facts.doors[x]
+    token_doors = [d for d in doors if d.how != AGENT_INPUT]
+    agent_doors = [d for d in doors if d.how == AGENT_INPUT]
+    egress = bool(agent_doors) and bool(_graph_assignments(ctx, x, EGRESS_PERMISSIONS))
+    door_proven = any(d.proven for d in token_doors)
+    told_key = (told.steps[-1].how, _link_key(told.steps[1].how, told.steps[1]))
+    links = _links_out(ctx, s.facts, x)
+
+    ranked: list[tuple[Any, ...]] = []
+    own = _own_azure_roles(ctx, x, False)
+    # An identity that controls Azure by itself has no chain to it, unless the roles that give it that control are among the
+    # links to remove. Then the roads to Azure that are left are to be told now. So Azure comes last, and again: its own
+    # roads can add those roles, first the ones that give control for sure and then the ones that may.
+    order = [g for g in families if g != AZURE_TAKEOVER] + [g for g in families if g == AZURE_TAKEOVER] * 3
+    for n, family in enumerate(order):
+        again = family in order[:n]
+        to_remove = {told_key[1]} | {entry[0][3] for entry in ranked}
+        is_goal = {p: s.ways[family][p][0].get(x) == 0 for p in (True, False)}
+        if again and not is_goal[False]:
+            break
+        after = {p: is_goal[p] and family == AZURE_TAKEOVER and _own_azure_roles(ctx, x, p) <= to_remove for p in is_goal}
+        for key, ref in links.items():
+            if (family, key) == told_key or (again and key in to_remove):
+                continue
+            how, by_token, by_agent = key[0], None, None
+            for proven_only in (True, False):
+                if by_token or not token_doors or (proven_only and not _link_proven(how, ref)) \
+                        or (is_goal[proven_only] and (not after[proven_only] or key in to_remove)):
+                    continue
+                by_token = _onward(ctx, s, x, how, ref, family, proven_only, False, egress)
+            if agent_doors and not again and (how == AZURE_CONTROL or egress):
+                # a steered agent that comes back to itself has arrived only if it controls Azure by itself: decided below
+                late = family == AZURE_TAKEOVER and is_goal[False] and key not in own
+                by_agent = _onward(ctx, s, x, how, ref, family, False, True, egress, not late)
+            if not by_token and not by_agent:
+                continue
+            on = by_token or by_agent
+            end = on[1][-1].to_id if on[1] else on[0]  # type: ignore[index]
+            proven = bool(by_token) and door_proven and _link_proven(how, ref) and all(st.proven for st in on[1]) \
+                and s.facts.goals[end][family].proven  # type: ignore[index]
+            ranked.append(((not proven, families.index(family), len(on[1]), key), family, ref, by_token, by_agent))  # type: ignore[index]
+    # ... and only if it still does once the links to remove are gone: otherwise that road falls with them
+    if agent_doors and AZURE_TAKEOVER in families and s.ways[AZURE_TAKEOVER][False][0].get(x) == 0 \
+            and not own <= {told_key[1]} | {entry[0][3] for entry in ranked}:
+        have = {told_key} | {(entry[1], entry[0][3]) for entry in ranked}
+        for key, ref in links.items():
+            if (AZURE_TAKEOVER, key) not in have and (key[0] == AZURE_CONTROL or egress):
+                on = _onward(ctx, s, x, key[0], ref, AZURE_TAKEOVER, False, True, egress, True)
+                if on:
+                    ranked.append(((True, families.index(AZURE_TAKEOVER), len(on[1]), key), AZURE_TAKEOVER, ref, None, on))
+    ranked.sort(key=lambda t: t[0])
+    first_of: dict[str, tuple[Any, ...]] = {}
+    for entry in ranked:
+        first_of.setdefault(entry[1], entry)
+    shown = sorted(first_of.values(), key=lambda entry: entry[1] == told.steps[-1].how)
+    shown = (shown + [entry for entry in ranked if entry not in shown])[:MAX_OTHER_ROADS]
+
+    out = []
+    for (_, _, _, (how, _)), family, ref, by_token, by_agent in shown:
+        found = []
+        for door in doors:
+            on = by_agent if door.how == AGENT_INPUT else by_token
+            if not on:
+                continue
+            y, rest = on
+            if door.how == AGENT_INPUT:
+                first = _steered_step(ctx, s.facts, x, y, how, ref)
+            else:
+                first = ref if how == OWNS else _azure_step(ctx, s.facts, x, ref, y)
+            end = rest[-1].to_id if rest else y
+            found.append(Chain(door, (door, first, *rest, s.facts.goals[end][family]), ()))  # type: ignore[index]
+        out.append(_told(found))
+    return out, [(entry[1], entry[0][3]) for entry in ranked], s.cut_short
 
 
 # --------------------------------------------------------------------------- #
@@ -657,10 +893,37 @@ def _step_evidence(ctx: r.RuleContext, s: Step) -> dict[str, Any]:
     return out
 
 
-def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
+def _cut(chain: Chain) -> Step:
+    """Break it where one identity reaches the next: the smallest change that removes the path."""
+    return next(s for s in chain.steps if s.kind == "control")
+
+
+def _road_evidence(ctx: r.RuleContext, chain: Chain) -> dict[str, Any]:
+    return {
+        "door": chain.door.how,
+        "goal": chain.steps[-1].how,
+        "proven": chain.proven,
+        "identities": chain.identities,
+        "hops": sum(s.kind == "control" for s in chain.steps),
+        "cut_step": chain.steps.index(_cut(chain)) + 1,  # counted from 1, as the steps are numbered in the text
+        "other_doors": list(chain.other_doors),
+        "steps": [_step_evidence(ctx, s) for s in chain.steps],
+    }
+
+
+def _how_to_cut(chain: Chain) -> list[str]:
+    cut = _cut(chain)
+    return [
+        f"# What this changes: {_one_line(cut.consequence or '')}.",
+        # held, like every command that takes something away: pasting the block must not stop a pipeline
+        r._hold(cut.fix) if cut.fix else
+        "# No command: an id in this step is not in the shape Microsoft gives it. Remove the link by hand.",
+    ]
+
+
+def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain, goals: tuple[str, ...]) -> SecurityFinding:
     entry = ctx.inv.by_id[chain.door.identity_id]
     goal = chain.steps[-1]
-    links = [s for s in chain.steps if s.kind == "control"]
     names = [ctx.inv.by_id[i].display_name for i in chain.identities]
     distinct = len(dict.fromkeys(chain.identities))  # a path may pass through the same identity twice
     door, target = _DOOR_TITLE[chain.door.how], _GOAL_TITLE[goal.how]
@@ -673,8 +936,26 @@ def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
                  f"{', '.join(map(str, unproven))} rest{'' if len(unproven) > 1 else 's'} on what the tenant data does "
                  "not show (see each step). The other steps are read from the tenant.")
         severity = _LOWER.get(severity, severity)
-    # Break it where one identity reaches the next: the smallest change that removes the path.
-    cut = links[0]
+    cut = _cut(chain)
+    others, every_other, cut_short = other_roads(ctx, chain, goals)
+    n_others = len(every_other)
+    cut_key = _link_key(cut.how, cut)
+    n_open = sum(key != cut_key for _, key in every_other)
+    # the same change can close a road to another goal: only the others need one of their own
+    to_cut: dict[tuple[str, str], Chain] = {}
+    for o in others:
+        if (key := _link_key(o.steps[1].how, o.steps[1])) != cut_key:
+            to_cut.setdefault(key, o)
+    also = ""
+    if n_others:
+        ends = " and ".join(_GOAL_TITLE[g] for g in goals if any(g == to for to, _ in every_other))
+        also = (f" It is not the only one: {n_others} other road{'s' if n_others > 1 else ''} from the same identity "
+                f"lead{'' if n_others > 1 else 's'} to {ends}"
+                + (f"; the evidence describes {len(others)} of them" if n_others > len(others) else "")
+                + (", through the same link." if not n_open else ", and removing the link of this one leaves "
+                   + (f"{n_open} of them" if n_open < n_others else "them" if n_others > 1 else "it") + " open."))
+    if cut_short:
+        also += " There may be more roads: this scan did not search all of them."
     numbered = "\n".join(f"{i}. {s.text}" + (f" (assumes {s.assumption})" if s.assumption else "")
                          for i, s in enumerate(chain.steps, 1))
     return ctx.finding(
@@ -685,7 +966,7 @@ def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
               f"{target} ({distinct} identities)",
         description=(
             f"Starting from {door}, an attacker reaches {target} through {' -> '.join(repr(n) for n in names)}. "
-            f"No single identity on this path shows it: the chain only exists because their permissions connect. {trust}"
+            f"No single identity on this path shows it: the chain only exists because their permissions connect. {trust}{also}"
         ),
         attack_path_context=numbered,
         remediation_cli="\n".join([
@@ -693,23 +974,20 @@ def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
               if chain.door.how == "foreign_issuer" else []),
             # tenant names only ever appear in comment lines, and nothing in them can start a new line
             f"# Break the chain at step {chain.steps.index(cut) + 1}: {_one_line(cut.fix_text or '')}.",
-            f"# What this changes: {_one_line(cut.consequence or '')}.",
             "# Other links can join the same identities: scan again after the change.",
-            # held, like every command that takes something away: pasting the block must not stop a pipeline
-            r._hold(cut.fix) if cut.fix else
-            "# No command: an id in this step is not in the shape Microsoft gives it. Remove the link by hand.",
+            *_how_to_cut(chain),
+            *(line for o in to_cut.values() for line in (
+                f"# Another road, to {_GOAL_TITLE[o.steps[-1].how]}, stays open: {_one_line(_cut(o).fix_text or '')}.",
+                *_how_to_cut(o))),
+            *([f"# {n_others - len(others)} more roads are not listed here."] if n_others > len(others) else []),
         ]),
         evidence={
-            "door": chain.door.how,
-            "goal": goal.how,
-            "proven": chain.proven,
-            "identities": chain.identities,
-            "hops": len(links),
+            **_road_evidence(ctx, chain),
             "max_hops": max(1, ctx.cfg.chain_max_hops),
-            "cut_step": chain.steps.index(cut) + 1,  # counted from 1, as the steps are numbered in the text
             "not_read": not_read(ctx),
-            "other_doors": list(chain.other_doors),
-            "steps": [_step_evidence(ctx, s) for s in chain.steps],
+            "other_roads": [_road_evidence(ctx, o) for o in others],
+            "other_roads_count": n_others,  # all of them; the list holds MAX_OTHER_ROADS at most
+            "other_roads_partial": cut_short,  # the search was cut short: there may be more
         },
     )
 
@@ -723,9 +1001,9 @@ def _finding(ctx: r.RuleContext, rule_id: str, chain: Chain) -> SecurityFinding:
 def chain_to_takeover(ctx: r.RuleContext) -> list[SecurityFinding]:
     out = []
     for _, c in sorted(find_chains(ctx).items()):
-        found = [c[g] for g in (TENANT_TAKEOVER, AZURE_TAKEOVER) if g in c]
+        found = [c[g] for g in TAKEOVERS if g in c]
         if found:  # a proven chain first, then the tenant before Azure
-            out.append(_finding(ctx, "NHI-CHAIN-001", min(found, key=lambda ch: not ch.proven)))
+            out.append(_finding(ctx, "NHI-CHAIN-001", min(found, key=lambda ch: not ch.proven), TAKEOVERS))
     return out
 
 
@@ -736,4 +1014,4 @@ def chain_to_takeover(ctx: r.RuleContext) -> list[SecurityFinding]:
     owasp=("NHI5:2025",),
 )
 def chain_to_data(ctx: r.RuleContext) -> list[SecurityFinding]:
-    return [_finding(ctx, "NHI-CHAIN-002", c[TENANT_DATA]) for _, c in sorted(find_chains(ctx).items()) if TENANT_DATA in c]
+    return [_finding(ctx, "NHI-CHAIN-002", c[TENANT_DATA], (TENANT_DATA,)) for _, c in sorted(find_chains(ctx).items()) if TENANT_DATA in c]

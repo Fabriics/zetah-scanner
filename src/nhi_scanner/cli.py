@@ -63,6 +63,19 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _check_fixes(evidence: object) -> None:
+    """Every command in the evidence, wherever it is: in the steps of the chain, of its other roads, or anywhere else."""
+    todo = [evidence]
+    while todo:
+        here = todo.pop()
+        if isinstance(here, dict):
+            if "fix" in here:
+                here["fix"] = safe_remediation(str(here["fix"]))
+            todo += here.values()
+        elif isinstance(here, list):
+            todo += here
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     args = _parser().parse_args(argv)
     console = Console()
@@ -96,10 +109,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         # a saved payload may have been edited by anyone: its commands pass the same check as freshly made ones
         for f in payload.findings:
             f.remediation_cli = safe_remediation(f.remediation_cli)
-            steps = f.evidence.get("steps")
-            for step in steps if isinstance(steps, list) else []:
-                if isinstance(step, dict) and "fix" in step:
-                    step["fix"] = safe_remediation(str(step["fix"]))
+            _check_fixes(f.evidence)
         org_name = args.org_name or payload.metadata.tenant_id
     else:
         cfg = RuleConfig(dormant_days=args.dormant_days)

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+**Every road of an attack chain.** `NHI-CHAIN-001` and `NHI-CHAIN-002` told one chain for each identity. Closing it
+could leave another one open, and an identity that could take over both the tenant and Azure showed only the first. The
+finding now lists the other roads too, in `evidence.other_roads`, each with its steps, the reads that prove them and the
+link to remove: the ones still open after the change it asks for, and the ones to another goal. Two that share the first
+link and the goal are told once. Up to ten are written in full, `other_roads_count` counts them all, and
+`other_roads_partial` says when the search was cut short. The number of findings, their ids and their severity do not
+change, and no new permission or read is needed. The commands of a saved scan (`--from-json`) are checked wherever they
+are in the evidence, other roads included.
+
 **Who is assigned to each app.** The identity record of a service principal has a new section, `assignments`: the users,
 groups and apps assigned to it, groups first, with the date, and whether the app requires an assignment at all. When it does
 not, the record says that others can sign in too, listed or not. It says who may use the app, not who does.
