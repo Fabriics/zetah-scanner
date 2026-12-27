@@ -90,6 +90,10 @@ class FakeGraph:
             "/subscriptions": [],
         }
         self.audit = snap.audit_events or []
+        self.sign_ins: list[dict[str, Any]] = []  # raw rows of the sign-in log, in any order
+        self.lists["/beta/reports/appCredentialSignInActivities"] = [
+            {"servicePrincipalObjectId": sp, "keyId": key, "keyType": kind, "signInActivity": {"lastSignInDateTime": _ts(at)}}
+            for sp, uses in (snap.credential_report or {}).items() for key, (kind, at) in uses.items()]
         self.fic = snap.app_federated_credentials or {}
         self.app_roles: dict[str, list[dict[str, Any]]] = {}
         self.assigned_to: dict[str, list[dict[str, Any]]] = {}
@@ -179,6 +183,11 @@ class FakeGraph:
         if path == "/v1.0/auditLogs/directoryAudits":
             activity = re.fullmatch(r"activityDisplayName eq '([^']+)'", query["$filter"]).group(1)
             return 200, self._first([{**e, "result": "success"} for e in self.audit if e["activityDisplayName"] == activity], path, query)
+        if path == "/beta/auditLogs/signIns":
+            low, high = re.match(r"createdDateTime ge (\S+) and createdDateTime le (\S+) and status/errorCode eq 0 "
+                                 r"and signInEventTypes/any\(t: t eq 'servicePrincipal'\)$", query["$filter"]).groups()
+            rows = [e for e in self.sign_ins if low <= e["createdDateTime"][:19] + "Z" <= high]
+            return 200, self._first(sorted(rows, key=lambda e: e["createdDateTime"], reverse=True), path, query)
         if path == "/v1.0/users":
             asked = re.findall(r"'([^']*)'", query["$filter"])
             if len(asked) > 15:

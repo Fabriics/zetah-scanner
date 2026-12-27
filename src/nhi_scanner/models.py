@@ -387,6 +387,48 @@ class ActivitySection(_Section):
     uses: Optional[list[SignInUse]] = Field(None, max_length=len(SignInKind))
 
 
+class NetworkUse(_Contract):
+    """The sign-ins of one credential from one network: an autonomous system number and a country, None when Entra gives none."""
+
+    asn: Optional[int] = Field(None, ge=1, lt=2**32)
+    country: Optional[Annotated[str, StringConstraints(pattern=r"^[A-Z]{2}$")]] = None
+    sign_ins: int = Field(ge=1)
+    first: UTCDateTime
+    last: UTCDateTime
+    # the latest ones; ``address_count`` counts them all, and is 0 when Entra hid them
+    addresses: list[Annotated[str, StringConstraints(pattern=r"^[0-9a-f:.]{2,45}$")]] = Field(default_factory=list, max_length=5)
+    address_count: int = Field(0, ge=0)
+
+
+class CredentialUse(_Contract):
+    """One credential an application signed in with. The credential itself is never read, only its id."""
+
+    key_id: NonEmptyStr
+    kind: Annotated[str, StringConstraints(pattern=r"^(client_secret|certificate|federated|unknown)$")]
+    last: UTCDateTime
+    # False: the application does not have it now. It was removed, or it was added and removed between two scans. None: this scan
+    # cannot tell.
+    listed: Optional[bool] = None
+    # In the hours of the log that were read. None: the log was not read. 0: only the report knows this credential.
+    sign_ins: Optional[int] = Field(None, ge=0)
+    first_in_log: Optional[UTCDateTime] = None
+    last_in_log: Optional[UTCDateTime] = None
+    # at most MAX_LISTED, the latest first, of the ``network_count`` seen
+    networks: list[NetworkUse] = Field(default_factory=list, max_length=MAX_LISTED)
+    network_count: Optional[int] = Field(None, ge=0)
+
+
+class CredentialUseSection(_Section):
+    # The credentials with a use, at most MAX_LISTED of ``total``: first those the application does not have, then the latest used
+    items: list[CredentialUse] = Field(default_factory=list, max_length=MAX_LISTED)
+    total: Optional[int] = Field(None, ge=0)
+    # The sign-in log was read whole between these two. None: it was not read.
+    log_since: Optional[UTCDateTime] = None
+    log_until: Optional[UTCDateTime] = None
+    # sign-ins of the log that do not name the credential
+    sign_ins_without_credential: Optional[int] = Field(None, ge=0)
+
+
 class AuditAction(str, Enum):
     CREATED = "created"
     CONSENTED = "consented"
@@ -441,6 +483,7 @@ class IdentityRecord(_Contract):
     # Added in 0.4: absent from payloads written before, which is "not read", never "nobody"
     assignments: Optional[AssignmentsSection] = None
     audit_trail: Optional[AuditTrailSection] = None
+    credential_use: Optional[CredentialUseSection] = None
 
 
 class NHIEntity(_Contract):

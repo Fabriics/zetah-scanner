@@ -110,7 +110,7 @@ def _backend(monkeypatch, forbidden=(), routes=None, signin_readable=False):
         if url == "/v1.0/users" and url not in all_routes:
             return {"value": [copy.deepcopy(all_routes[r]) for r in all_routes if r.startswith("/v1.0/users/")
                               and f"'{r.rsplit('/', 1)[1]}'" in params["$filter"]]}
-        if (url.endswith("/appRoleAssignedTo") or "/auditLogs/" in url) and url not in all_routes:
+        if (url.endswith("/appRoleAssignedTo") or "/auditLogs/" in url or url.endswith("/appCredentialSignInActivities")) and url not in all_routes:
             return {"value": []}
         return copy.deepcopy(all_routes[url])  # like a real response: a fresh object every call
 
