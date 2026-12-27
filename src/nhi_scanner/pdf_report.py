@@ -428,7 +428,34 @@ def _road_line(road: dict[str, Any]) -> Optional[str]:
             f"{' -> '.join(repr(n) for n in names)}. The link to remove: {links[0]['text']}")
 
 
+# A payload saved and changed must not send the reader, and the token of the reader, to another address, nor hold what a shell
+# would run. Only the characters the scanner itself writes in a call
+_RECHECK_URL = re.compile(r"https://(?:graph\.microsoft\.com|management\.azure\.com)/(?!.*\$\()[A-Za-z0-9/._%?=&,$()-]{1,1500}", re.ASCII)
+
+
+def _recheck_line(value: Any) -> str:
+    """The call that shows a proof again, in words; empty when it is not in the shape the scanner writes."""
+    if (not isinstance(value, dict) or value.get("method") != "GET" or not isinstance(value.get("url"), str)
+            or not _RECHECK_URL.fullmatch(value["url"])):
+        return ""
+    expect = value.get("expect")
+    return (f"check it again with GET {value['url']}" + (f" (look for: {expect})" if isinstance(expect, str) else "")
+            + f", with {value.get('permission')}")
+
+
+def _with_calls(value: Any) -> Any:
+    """The evidence with each call as a line of text, and without the ones the scanner did not write, wherever they are."""
+    if isinstance(value, list):
+        return [_with_calls(v) for v in value]
+    if not isinstance(value, dict):
+        return value
+    out = {k: _recheck_line(v) if k == "recheck" else _with_calls(v) for k, v in value.items()}
+    return {k: v for k, v in out.items() if k != "recheck" or v}
+
+
 def _evidence_lines(evidence: dict[str, Any]) -> list[str]:
+    evidence = _with_calls(evidence)
+
     def text(value: str) -> str:
         return _t(value, EVIDENCE_TEXT)
 
@@ -1283,7 +1310,9 @@ class _Report:
             style += [("TOPPADDING", (0, len(rows)), (-1, len(rows)), 4),
                       ("NOSPLIT", (0, len(rows)), (0, len(rows) + min(1, len(st["proofs"]))))]
             rows.append([self.para(str(i), "cellb"), cell])
-            rows += [["", self.para(_t(f"{x.get('source')}, read {_fmt_time(x.get('read_at'))}: {x.get('item')}"), "mono")]
+            # the call is a paragraph of its own: cut in the middle it would be worth nothing
+            rows += [["", [self.para(_t(f"{x.get('source')}, read {_fmt_time(x.get('read_at'))}: {x.get('item')}"), "mono"),
+                           *([self.para(_t(again, EVIDENCE_TEXT), "mono")] if (again := _recheck_line(x.get("recheck"))) else [])]]
                      for x in st["proofs"]]
             style.append(("BOTTOMPADDING", (0, len(rows) - 1), (-1, len(rows) - 1), 6))
         return Table(rows, colWidths=[7 * mm, CONTENT_W - 7 * mm], style=TableStyle([
