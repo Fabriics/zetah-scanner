@@ -55,7 +55,9 @@ from .snapshot import (
     SRC_FEDERATED_APPS, SRC_FEDERATED_MI, SRC_GRAPH_PERMISSIONS, SRC_RESOURCE_PERMISSIONS, SRC_SERVICE_PRINCIPALS,
     credential_metadata,
 )
+from . import recheck
 from . import rules as r
+from .recheck import Recheck
 
 # --------------------------------------------------------------------------- #
 # Vocabulary
@@ -158,6 +160,7 @@ def _runs_code(resource_id: str) -> bool:
 class Proof:
     source: str  # the read, as the identity record cites it
     item: str  # what that read returned, in one line
+    recheck: Optional[Recheck] = None  # the call that shows it again; None when an id is not in Microsoft's shape
 
 
 @dataclass(frozen=True)
@@ -198,9 +201,9 @@ def _graph_assignments(ctx: r.RuleContext, sp_id: str, names: frozenset[str] | s
                   key=lambda p: (p["permission"], p["assignment_id"]))
 
 
-def _perm_proofs(assignments: list[dict[str, str]]) -> tuple[Proof, ...]:
-    return tuple(Proof(SRC_GRAPH_PERMISSIONS, f"application permission {p['permission']} (assignment {p['assignment_id']})")
-                 for p in assignments)
+def _perm_proofs(ctx: r.RuleContext, sp_id: str, assignments: list[dict[str, str]]) -> tuple[Proof, ...]:
+    return tuple(Proof(SRC_GRAPH_PERMISSIONS, f"application permission {p['permission']} (assignment {p['assignment_id']})",
+                       recheck.app_permission(sp_id, p["assignment_id"], ctx.app_role_ids.get(p["assignment_id"]))) for p in assignments)
 
 
 def _nodes(ctx: r.RuleContext) -> dict[str, NHIEntity]:
@@ -229,9 +232,15 @@ def _doors(ctx: r.RuleContext, e: NHIEntity) -> list[Step]:
                 "door", AGENT_INPUT, e.entity_id,
                 f"'{e.display_name}' is an AI agent that reads mail, files or chats ({', '.join(names)}): anyone "
                 "who can mail or share with the tenant could give it instructions in a crafted message or document",
-                _perm_proofs(reads) + (Proof(SRC_SERVICE_PRINCIPALS, "classified as an AI agent: " + ", ".join(signals)),),
+                _perm_proofs(ctx, e.entity_id, reads) + (Proof(
+                    SRC_SERVICE_PRINCIPALS, "classified as an AI agent: " + ", ".join(signals),
+                    recheck.object_fields("servicePrincipals", e.entity_id, "id,displayName,servicePrincipalType,tags")),),
                 proven=by_microsoft, assumption=assumption,
             ))
+
+    def credential_check(src: str, f: dict[str, Any]) -> Optional[Recheck]:
+        return (recheck.app_federated(app["id"], f.get("id")) if src == SRC_FEDERATED_APPS and app
+                else recheck.identity_federated(e.raw_metadata.get("azure_resource_id"), f.get("name")))
 
     federated: list[tuple[str, dict[str, Any]]] = []
     if app and ctx.snap.app_federated_credentials is not None:
@@ -243,7 +252,8 @@ def _doors(ctx: r.RuleContext, e: NHIEntity) -> list[Step]:
         out.append(Step(
             "door", FOREIGN_ISSUER, e.entity_id,
             f"'{e.display_name}' trusts tokens that are not GitHub's: {r.imitation_text(fakes[0][1]['issuer'])}",
-            tuple(Proof(s, f"federated credential {x.get('name') or x.get('id')}: issuer {x['issuer']}") for s, x in fakes),
+            tuple(Proof(s, f"federated credential {x.get('name') or x.get('id')}: issuer {x['issuer']}", credential_check(s, x))
+                  for s, x in fakes),
             assumption="whoever controls that address is hostile, or is breached",
         ))
     loose = []
@@ -263,7 +273,8 @@ def _doors(ctx: r.RuleContext, e: NHIEntity) -> list[Step]:
             "door", GITHUB_ACTIONS, e.entity_id,
             f"GitHub Actions can sign in as '{e.display_name}': {why}",
             tuple(Proof(s, f"federated credential {x.get('name') or x.get('id')}: subject "
-                           f"{x.get('subject') or '(flexible, not returned by Graph)'}") for s, x, _ in loose),
+                           f"{x.get('subject') or '(flexible, not returned by Graph)'}", credential_check(s, x))
+                  for s, x, _ in loose),
             proven=not flexible and not odd_issuer,
             assumption=("the attacker can run a workflow the credential trusts: write access to the repository, or "
                         "pull requests from forks given write tokens"
@@ -277,20 +288,22 @@ def _doors(ctx: r.RuleContext, e: NHIEntity) -> list[Step]:
         out.append(Step(
             "door", THIRD_PARTY, e.entity_id,
             f"'{e.display_name}' is published by another organization: its credentials live in the vendor's tenant",
-            (Proof(SRC_SERVICE_PRINCIPALS, f"appOwnerOrganizationId {e.raw_metadata.get('appOwnerOrganizationId')}"),),
+            (Proof(SRC_SERVICE_PRINCIPALS, f"appOwnerOrganizationId {e.raw_metadata.get('appOwnerOrganizationId')}",
+                   recheck.object_fields("servicePrincipals", e.entity_id, "id,appOwnerOrganizationId")),),
             assumption="the vendor, or its app, is breached",
         ))
 
     secrets = []
-    for obj, src in ((app, SRC_APPLICATIONS), (sp, SRC_SERVICE_PRINCIPALS)):
+    for obj, src, where in ((app, SRC_APPLICATIONS, "applications"), (sp, SRC_SERVICE_PRINCIPALS, "servicePrincipals")):
         if obj:
-            secrets += [(src, c) for c in r._active(credential_metadata(obj), ctx.now) if c["kind"] == "client_secret"]
+            check = recheck.object_fields(where, obj.get("id"), "id,appId,passwordCredentials")
+            secrets += [(src, c, check) for c in r._active(credential_metadata(obj), ctx.now) if c["kind"] == "client_secret"]
     if secrets:
         out.append(Step(
             "door", CLIENT_SECRET, e.entity_id,
             f"'{e.display_name}' signs in with {len(secrets)} client secret(s): whoever holds one acts as it",
-            tuple(Proof(src, f"client secret {c['key_id']}, valid until {r._iso(c['end']) or 'no end date'}")
-                  for src, c in secrets),
+            tuple(Proof(src, f"client secret {c['key_id']}, valid until {r._iso(c['end']) or 'no end date'}", check)
+                  for src, c, check in secrets),
             assumption="a secret leaks, from a repository, a pipeline log, a laptop or a configuration file",
         ))
     return out
@@ -332,7 +345,8 @@ def _ownership(ctx: r.RuleContext, facts: _Facts) -> None:
                 continue
             proven, assumption = True, None
             if kind == "application":
-                owner_proof = Proof(SRC_APPLICATIONS, f"owner of application {obj.get('appId')}")
+                owner_proof = Proof(SRC_APPLICATIONS, f"owner of application {obj.get('appId')}",
+                                    recheck.owners("applications", obj.get("id"), x_id))
                 fix = (f"az ad app owner remove --id {obj.get('appId')} --owner-object-id {x_id}"
                        if _ids_ok(obj.get("appId"), x_id) else None)
             else:
@@ -343,14 +357,15 @@ def _ownership(ctx: r.RuleContext, facts: _Facts) -> None:
                     continue  # the app instance lock refuses new credentials on this service principal
                 if lock is None:
                     proven, assumption = False, "the app instance property lock is off for this app (not read)"
-                owner_proof = Proof(SRC_SERVICE_PRINCIPALS, f"owner of service principal {target.entity_id}")
+                owner_proof = Proof(SRC_SERVICE_PRINCIPALS, f"owner of service principal {target.entity_id}",
+                                    recheck.owners("servicePrincipals", target.entity_id, x_id))
                 fix = (f"az rest --method DELETE --url '{r.GRAPH_API}/servicePrincipals/{target.entity_id}/owners/{x_id}/$ref'"
                        if _ids_ok(target.entity_id, x_id) else None)
             step = Step(
                 "control", OWNS, x_id,
                 f"'{x.display_name}' owns '{target.display_name}' and holds {OWNED_BY_PERMISSION}: it can add a "
                 f"credential to it and sign in as it",
-                _perm_proofs(owned_by) + (owner_proof,),
+                _perm_proofs(ctx, x_id, owned_by) + (owner_proof,),
                 to_id=target.entity_id, proven=proven, assumption=assumption, fix=fix,
                 fix_text=f"remove '{x.display_name}' from the owners of '{target.display_name}'",
                 consequence=(f"'{x.display_name}' can no longer update, rotate the credentials of or delete "
@@ -389,8 +404,9 @@ def _azure_step(ctx: r.RuleContext, facts: _Facts, x_id: str, ra: dict[str, Any]
         "control", AZURE_CONTROL, x_id,
         f"'{x.display_name}' holds {ra['roleName']} over the resource of the managed identity '{y.display_name}': "
         f"it can {'grant itself Contributor, then ' if uaa else ''}{route}",
-        (Proof(SRC_AZURE_RBAC, f"{ra['roleName']} on {ra['scope']} (assignment {ra['id']})"),
-         Proof(SRC_SERVICE_PRINCIPALS, f"managed identity of {resource}")),
+        (Proof(SRC_AZURE_RBAC, f"{ra['roleName']} on {ra['scope']} (assignment {ra['id']})", recheck.azure_role(ra["id"], x_id)),
+         Proof(SRC_SERVICE_PRINCIPALS, f"managed identity of {resource}",
+               recheck.object_fields("servicePrincipals", y_id, "id,alternativeNames"))),
         to_id=y_id, proven=not (uaa and _condition_unknown(ra)),
         assumption=_condition_unknown(ra) if uaa else None,
         fix=f"az role assignment delete --ids {ra['id']}" if _ARM_ID.fullmatch(str(ra["id"])) else None,
@@ -424,7 +440,8 @@ def _goals(ctx: r.RuleContext, facts: _Facts) -> None:
             facts.goals[y_id][TENANT_TAKEOVER] = Step(
                 "goal", TENANT_TAKEOVER, y_id,
                 f"'{y.display_name}' can take over the tenant ({', '.join(what)})",
-                _perm_proofs(tier0) + tuple(Proof(SRC_DIRECTORY_ROLES, f"{d['role']} (assignment {d['assignment_id']})")
+                _perm_proofs(ctx, y_id, tier0) + tuple(Proof(SRC_DIRECTORY_ROLES, f"{d['role']} (assignment {d['assignment_id']})",
+                                                        recheck.directory_role(d["assignment_id"], y_id))
                                             for d in roles),
             )
         if azure:
@@ -433,7 +450,8 @@ def _goals(ctx: r.RuleContext, facts: _Facts) -> None:
             facts.goals[y_id][AZURE_TAKEOVER] = Step(
                 "goal", AZURE_TAKEOVER, y_id,
                 f"'{y.display_name}' controls who can access Azure ({azure[0]['roleName']} on {azure[0]['scope']})",
-                tuple(Proof(SRC_AZURE_RBAC, f"{a['roleName']} on {a['scope']} (assignment {a['id']})") for a in azure),
+                tuple(Proof(SRC_AZURE_RBAC, f"{a['roleName']} on {a['scope']} (assignment {a['id']})", recheck.azure_role(a["id"], y_id))
+                      for a in azure),
                 proven=why is None, assumption=why,
             )
         reads = _graph_assignments(ctx, y_id, DATA_PERMISSIONS)
@@ -447,9 +465,10 @@ def _goals(ctx: r.RuleContext, facts: _Facts) -> None:
                 "goal", TENANT_DATA, y_id,
                 f"'{y.display_name}' reads data across the whole tenant ({', '.join(what)})"
                 + ("; an Exchange application access policy, not read here, can limit which mailboxes" if mail else ""),
-                _perm_proofs(reads) + tuple(Proof(SRC_RESOURCE_PERMISSIONS,
+                _perm_proofs(ctx, y_id, reads) + tuple(Proof(SRC_RESOURCE_PERMISSIONS,
                                                   f"application permission {p['permission']} on {p['api_app_id']} "
-                                                  f"(assignment {p['assignment_id']})") for p in resource),
+                                                  f"(assignment {p['assignment_id']})",
+                                                  recheck.app_permission(y_id, p["assignment_id"], ctx.app_role_ids.get(p["assignment_id"]))) for p in resource),
             )
 
 
@@ -549,7 +568,7 @@ def _steered_step(ctx: r.RuleContext, facts: _Facts, x: str, y: str, how: str, r
     egress = _graph_assignments(ctx, x, EGRESS_PERMISSIONS)
     names = ", ".join(sorted({p["permission"] for p in egress}))
     return Step(ref.kind, ref.how, ref.identity_id, ref.text + f", then send the new credential out with {names}",
-                ref.proofs + _perm_proofs(egress), ref.to_id, False,
+                ref.proofs + _perm_proofs(ctx, x, egress), ref.to_id, False,
                 "the agent's tools can call Microsoft Graph with its token"
                 + (f"; {ref.assumption}" if ref.assumption else ""),
                 ref.fix, ref.fix_text, ref.consequence)
@@ -879,7 +898,8 @@ def _step_evidence(ctx: r.RuleContext, s: Step) -> dict[str, Any]:
     out: dict[str, Any] = {
         "kind": s.kind, "how": s.how, "identity_id": s.identity_id,
         "identity_name": ctx.inv.by_id[s.identity_id].display_name, "text": s.text, "proven": s.proven,
-        "proofs": [{"source": p.source, "read_at": r._iso(ctx.snap.read_time(p.source)), "item": p.item} for p in s.proofs],
+        "proofs": [{"source": p.source, "read_at": r._iso(ctx.snap.read_time(p.source)), "item": p.item,
+                    **({"recheck": p.recheck.evidence()} if p.recheck else {})} for p in s.proofs],
     }
     if s.to_id:
         out["to_id"] = s.to_id

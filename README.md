@@ -220,6 +220,16 @@ what the section does not cover yet. The record is new in contract version 2
 - Azure AI account keys are judged by whether they are accepted, not by their age or use: key values, creation
   dates and diagnostic logs are not read. Who can list them is computed from the built-in roles that allow it;
   custom roles are not evaluated.
+- Each proof of an attack chain carries the call that shows it again (`recheck`: one GET, the permission it needs and what to
+  look for). `az rest --method GET --url '<url>'` signs in for both Graph and Azure, but its Graph permissions are fixed by
+  Microsoft and may not cover the Entra roles: then use Graph Explorer, or `Connect-MgGraph -Scopes
+  'Application.Read.All','RoleManagement.Read.Directory'` and `Invoke-MgGraphRequest`. Whoever repeats a Graph call also needs
+  to be allowed to read the directory, for example as Global Reader; for Azure roles, Reader where the role is assigned, or above.
+  A 403 means "not readable", not "not there". The calls follow Microsoft's documentation and were not all tried on a live
+  tenant. An id in an unexpected shape leaves the proof without a call. Repeat a call only if its
+  address begins with exactly `https://graph.microsoft.com/` or `https://management.azure.com/`, slash included: `az rest` can give
+  your token to an address that only looks like them. The PDF leaves out any other address; the JSON of a scan somebody else gave
+  you shows what is in the file.
 - Identities outside Microsoft (GitHub, AWS, MCP servers, other LLM provider keys) are not covered yet.
 - AI agents that are not Entra Agent ID objects are found with heuristics. Generic names such as "agent"
   or "bot" count only next to an AI term, so unlabelled agents may be missing.

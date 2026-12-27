@@ -43,6 +43,11 @@ from. It is off by default, because that log can take minutes to read. It needs 
 addresses, at most five for each network, are in the JSON payload, not in the PDF. Both endpoints are beta, and this reading
 has not been tried on a live tenant yet.
 
+**Proofs anyone can repeat.** Each proof of an attack chain now carries `recheck`: the exact read-only call that shows it
+again, the least permission it needs and what to look for in the answer. The calls go to Microsoft Graph and Azure with the
+sign-in of whoever repeats them. They hold no secret, and the scanner does not run them. They are in the JSON payload and,
+for the road a finding tells, in the PDF.
+
 **GitHub trusts.**
 - `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it
   (`https://token.actions.githubusercontent.com.example.net`) is now reported as what it is, a trust in someone else, high

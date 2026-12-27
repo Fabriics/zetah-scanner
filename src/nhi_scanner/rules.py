@@ -170,6 +170,7 @@ class RuleContext:
     inv: Inventory
     cfg: RuleConfig
     graph_perms: dict[str, list[dict[str, str]]] = field(default_factory=dict)  # spId -> [{permission, assignment_id}]
+    app_role_ids: dict[str, str] = field(default_factory=dict)  # assignment_id -> appRoleId, which names no permission by itself
     # spId -> application permissions on Exchange Online and SharePoint Online: [{api_app_id, permission, assignment_id}]
     resource_perms: dict[str, list[dict[str, str]]] = field(default_factory=dict)
     dir_roles: dict[str, list[dict[str, Any]]] = field(default_factory=dict)  # spId -> [{role, severity, ...}]
@@ -214,6 +215,7 @@ def build_context(snap: TenantSnapshot, inv: Inventory, cfg: RuleConfig, now: da
         name = snap.graph_app_roles.get(a["appRoleId"])
         if name:
             perms[a["principalId"]].append({"permission": name, "assignment_id": a["id"]})
+            ctx.app_role_ids[a["id"]] = a["appRoleId"]
     ctx.graph_perms = dict(perms)
 
     rperms: dict[str, list[dict[str, str]]] = defaultdict(list)
@@ -224,6 +226,7 @@ def build_context(snap: TenantSnapshot, inv: Inventory, cfg: RuleConfig, now: da
             rperms[a["principalId"]].append({
                 "api_app_id": api, "permission": names.get(a["appRoleId"]) or a["appRoleId"], "assignment_id": a["id"],
             })
+            ctx.app_role_ids[a["id"]] = a["appRoleId"]
     ctx.resource_perms = dict(rperms)
 
     roles: dict[str, list[dict[str, Any]]] = defaultdict(list)
