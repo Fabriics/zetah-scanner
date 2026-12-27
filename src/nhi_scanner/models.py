@@ -398,6 +398,8 @@ class NetworkUse(_Contract):
     # the latest ones; ``address_count`` counts them all, and is 0 when Entra hid them
     addresses: list[Annotated[str, StringConstraints(pattern=r"^[0-9a-f:.]{2,45}$")]] = Field(default_factory=list, max_length=5)
     address_count: int = Field(0, ge=0)
+    # the sign-ins of these whose address Entra hid, in whole or in part: with one, the addresses are not all of them. None: not counted
+    sign_ins_without_address: Optional[int] = Field(None, ge=0)
 
 
 class CredentialUse(_Contract):

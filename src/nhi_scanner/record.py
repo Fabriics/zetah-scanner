@@ -456,7 +456,8 @@ def _credential_use(snap: TenantSnapshot, sp_id: str, app: Optional[dict[str, An
             sign_ins=None if log is None else use.count if use else 0,
             first_in_log=use.first if use else None, last_in_log=use.last if use else None,
             networks=[NetworkUse(asn=asn, country=country, sign_ins=n.count, first=n.first, last=n.last,
-                                 addresses=list(n.latest()), address_count=n.address_count) for (asn, country), n in networks[:MAX_LISTED]],
+                                 addresses=list(n.latest()), address_count=n.address_count,
+                                 sign_ins_without_address=n.without_address) for (asn, country), n in networks[:MAX_LISTED]],
             # past the cap of the reading they are not told apart: one more says that there are others
             network_count=None if log is None else len(networks) + (1 if use and use.networks_left_out else 0)))
     items.sort(key=lambda i: i.key_id)

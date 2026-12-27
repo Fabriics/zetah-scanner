@@ -232,7 +232,15 @@ def test_an_address_that_is_not_one_is_left_out(tenant, over):
     tenant.lists[REPORT] = []
     tenant.sign_ins = [sign_in(tenant, **over)]
     (net,) = use(scan()[1]).items[0].networks
-    assert net.addresses == [] and net.address_count == 0 and net.sign_ins == 1
+    assert net.addresses == [] and net.address_count == 0 and net.sign_ins == net.sign_ins_without_address == 1
+
+
+def test_an_address_hidden_next_to_a_readable_one_is_counted(tenant):
+    """One address told and one hidden: without the count, the list would look whole."""
+    tenant.lists[REPORT] = []
+    tenant.sign_ins = [sign_in(tenant, n=1), sign_in(tenant, n=2, ipAddress="203.0.113.XXX"), sign_in(tenant, n=3, ipAddress=None)]
+    (net,) = use(scan()[1]).items[0].networks
+    assert (net.sign_ins, net.address_count, net.sign_ins_without_address) == (3, 1, 2)
 
 
 @pytest.mark.parametrize("over", [
@@ -392,7 +400,7 @@ def test_a_tenant_too_busy_for_an_hour_still_gives_its_latest_minutes(monkeypatc
 def test_how_the_log_is_sliced_changes_nothing_of_what_it_says(monkeypatch):
     dice = random.Random(5)
     events = [row(UNTIL - timedelta(seconds=dice.randrange(1, 48 * 3600)), n % 900, dice.randrange(4), dice.choice([KEY, OTHER, None]),
-                  dice.choice([64496, 64511, None]), f"192.0.2.{dice.randrange(9)}") for n in range(1000)]
+                  dice.choice([64496, 64511, None]), dice.choice([f"192.0.2.{dice.randrange(9)}", "192.0.2.XXX"])) for n in range(1000)]
     # an id repeated is one sign-in told twice: the same row
     events = list({r["id"]: (at, r) for at, r in events}.values())
 
@@ -401,7 +409,7 @@ def test_how_the_log_is_sliced_changes_nothing_of_what_it_says(monkeypatch):
         monkeypatch.setattr(signins, "LONGEST_SLICE", longest)
         log, failed, *_ = log_of(monkeypatch, events + events[:50], 48)
         assert failed is None
-        return dict(log.without_id), {(sp, k): (u.kind, u.first, u.last, u.count, {w: (n.first, n.last, n.count, n.address_count, n.latest())
+        return dict(log.without_id), {(sp, k): (u.kind, u.first, u.last, u.count, {w: (n.first, n.last, n.count, n.address_count, n.without_address, n.latest())
                                       for w, n in u.networks.items()}) for sp, c in log.uses.items() for k, u in c.items()}
 
     one = said(timedelta(hours=48), timedelta(hours=48))

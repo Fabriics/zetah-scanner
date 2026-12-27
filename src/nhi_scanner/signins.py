@@ -56,12 +56,14 @@ class NetworkUse:
     count: int = 0
     addresses: dict[str, datetime] = field(default_factory=dict)
     address_count: int = 0
+    without_address: int = 0  # sign-ins whose address is missing, hidden in part or not one
     _seen: set[str] = field(default_factory=set, repr=False)
 
     def add(self, at: datetime, address: Optional[str]) -> None:
         self.count += 1
         self.first, self.last = min(self.first, at), max(self.last, at)
         if not address:
+            self.without_address += 1
             return
         if address not in self._seen:
             self._seen.add(address)
@@ -72,6 +74,7 @@ class NetworkUse:
 
     def join(self, other: "NetworkUse") -> None:
         self.count += other.count
+        self.without_address += other.without_address
         self.first, self.last = min(self.first, other.first), max(self.last, other.last)
         self._seen |= other._seen
         self.address_count = len(self._seen)
