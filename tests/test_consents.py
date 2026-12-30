@@ -97,6 +97,42 @@ def test_a_consent_without_an_id_does_not_take_the_scan_with_it(missing):
     for rule in ("NHI-AGENT-006", "NHI-AGENT-008"):
         f = findings(p, rule)["Nimbus AI Assistant"]
         assert f.evidence["user_count"] == 1 and f.evidence["grant_ids"] == [] and "oauth2PermissionGrants/" not in f.remediation_cli
+        assert "# 1 more without an id" in f.remediation_cli and "consented for 1 user" in f.description
+
+
+@pytest.mark.parametrize("scope", ["Mail.Send", "Mail.Send offline_access"])
+def test_a_disabled_app_renews_nothing_until_someone_enables_it(scope):
+    snap = build_demo_snapshot(NOW)
+    next(sp for sp in snap.service_principals if sp["displayName"] == "Nimbus AI Assistant")["accountEnabled"] = False
+    snap.delegated_permission_grants = [grant(snap, "Nimbus AI Assistant", scope)]
+    p = run_scan(snap, now=NOW)
+    off = findings(p, "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert "cannot be renewed until someone enables it" in off.description and "It can keep renewing" not in off.description
+    assert "no token can be renewed" in off.attack_path_context
+    assert "disabled" in findings(p, "NHI-PERM-005")["Nimbus AI Assistant"].attack_path_context  # the two say the same
+    on = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert "It can keep renewing" in on.description and "disabled" not in on.description + on.attack_path_context
+
+
+@pytest.mark.parametrize("api, scope, told", [
+    ("Office 365 Exchange Online", "ews.accessasuser.all", "Office 365 Exchange Online ews.accessasuser.all"),
+    ("Office 365 SharePoint Online", "AllSites.FullControl", "Office 365 SharePoint Online AllSites.FullControl"),
+    ("Microsoft Graph", "Notes.Read", "Notes.Read"), ("Microsoft Graph", "Policy.ReadWrite.ConditionalAccess", "Policy.ReadWrite.ConditionalAccess"),
+    ("Office 365 Exchange Online", "Calendars.Read", None), ("Office 365 SharePoint Online", "User.Read", None),
+    ("Microsoft Graph", "Mail.ReadBasic", None), ("Microsoft Graph", "Files.ReadWrite.AppFolder", None), ("Microsoft Graph", "AllSites.Read", None),
+    ("Microsoft Graph", "Calendars.ReadWrite", "Calendars.ReadWrite"),
+])
+def test_the_api_of_a_permission_counts(api, scope, told):
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope, user="u-1", resource=api)), "NHI-AGENT-008").get("Nimbus AI Assistant")
+    assert (f.evidence["scopes"] if f else None) == ([told] if told else None)
+
+
+def test_the_evidence_says_which_permissions_are_for_every_user():
+    p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", "openid offline_access Mail.Read"),
+                  lambda s: grant(s, "Nimbus AI Assistant", "Mail.Send Files.Read", user="u-1"))
+    f8, f6 = (findings(p, r)["Nimbus AI Assistant"] for r in ("NHI-AGENT-008", "NHI-AGENT-006"))
+    assert f8.evidence["scopes_for_all_users"] == f6.evidence["scopes_for_all_users"] == ["Mail.Read"]
+    assert (f8.evidence["all_users"], f6.evidence["all_users"]) == (True, False)  # only that user has both
 
 
 def test_only_the_consents_that_open_data_are_revoked():
