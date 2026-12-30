@@ -1,4 +1,4 @@
-"""Delegated consents to AI clients: NHI-AGENT-006 (read and send) and NHI-AGENT-008 (offline access)."""
+"""Delegated consents to AI clients: NHI-AGENT-006 (read and send) and NHI-AGENT-008 (access while users are offline)."""
 
 from datetime import datetime, timezone
 
@@ -59,11 +59,53 @@ def test_offline_access_on_sensitive_scopes(demo):
     assert nimbus.evidence["user_count"] == 3  # the calendar-only user is not counted
     assert "Azure Resource Manager user_impersonation" in nimbus.evidence["scopes"]
     assert len(nimbus.evidence["grant_ids"]) == 4
+    assert nimbus.evidence["offline_access_consented"] is True and "offline_access is among" in nimbus.description
 
     helpdesk = hits["Helpdesk Assistant"]
     assert helpdesk.severity is Severity.HIGH and helpdesk.evidence["all_users"] is True
     assert helpdesk.evidence["scopes"] == ["offline_access", "Sites.Read.All"]
     assert "Helpdesk Assistant" not in findings(demo, "NHI-AGENT-006")  # it reads, but cannot send
+
+
+@pytest.mark.parametrize("user", [None, "u-1"])
+@pytest.mark.parametrize("scope", ["Mail.Read", "openid mail.read", "Files.ReadWrite.All", "Mail.Send User.Read"])
+def test_offline_access_does_not_have_to_be_in_the_consent(scope, user):
+    """Microsoft: "If any delegated permission is granted, offline_access is implicitly granted"."""
+    without = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope, user=user)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    written = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope + " OFFLINE_ACCESS", user=user)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert (without.severity, without.finding_id, without.remediation_cli) == (written.severity, written.finding_id, written.remediation_cli)
+    assert "offline_access is not among" in without.description and "offline_access is among" in written.description
+    # what the consent says stays as it is written: the permission that nobody gave is not in the list
+    assert (without.evidence["offline_access_consented"], written.evidence["offline_access_consented"]) == (False, True)
+    assert written.evidence["scopes"] == ["offline_access", *without.evidence["scopes"]]
+    assert "is not known from here" in without.attack_path_context
+
+
+@pytest.mark.parametrize("scope", ["openid profile email offline_access User.Read", "Calendars.Read", "", "offline_access", None])
+def test_a_consent_that_opens_no_data_is_no_finding(scope):
+    assert "Nimbus AI Assistant" not in findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope)), "NHI-AGENT-008")
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_consent_without_an_id_does_not_take_the_scan_with_it(missing):
+    snap = build_demo_snapshot(NOW)
+    broken = grant(snap, "Nimbus AI Assistant", "Mail.Read Mail.Send", user="u-1") | {"id": None}
+    if missing:
+        del broken["id"]
+    snap.delegated_permission_grants = [broken]
+    p = run_scan(snap, now=NOW)
+    for rule in ("NHI-AGENT-006", "NHI-AGENT-008"):
+        f = findings(p, rule)["Nimbus AI Assistant"]
+        assert f.evidence["user_count"] == 1 and f.evidence["grant_ids"] == [] and "oauth2PermissionGrants/" not in f.remediation_cli
+
+
+def test_only_the_consents_that_open_data_are_revoked():
+    p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", "openid offline_access User.Read"),
+                  lambda s: grant(s, "Nimbus AI Assistant", "Mail.Read", user="u-1"),
+                  lambda s: grant(s, "Nimbus AI Assistant", "offline_access User.Read", user="u-2"))
+    f = findings(p, "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert f.evidence["user_ids"] == ["u-1"] and f.evidence["grant_ids"] == ["g-Nimbus AI Assistant-u-1-Microsoft Graph"]
+    assert f.evidence["offline_access_consented"] is True  # for every user, so for this one too
 
 
 def test_clients_that_are_not_ai_agents_are_recorded_not_judged(demo):
@@ -79,7 +121,6 @@ def test_tenant_wide_read_and_send_is_high():
     f = findings(p, "NHI-AGENT-006")["Nimbus AI Assistant"]
     assert f.severity is Severity.HIGH and f.evidence["all_users"] is True
     assert "every user of the tenant" in f.description
-    assert "Nimbus AI Assistant" not in findings(p, "NHI-AGENT-008")  # no offline_access
 
 
 def test_a_user_path_can_combine_tenant_and_personal_consents():

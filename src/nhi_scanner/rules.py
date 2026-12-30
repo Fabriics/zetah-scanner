@@ -1966,6 +1966,7 @@ def _who(path: _ConsentPath) -> str:
 
 
 def _revoke_grants(entity: NHIEntity, grants: list[dict[str, Any]]) -> str:
+    grants = [g for g in grants if g.get("id")]  # without an id there is no call to make
     lines = [
         f"az rest --method DELETE --url {GRAPH_API}/oauth2PermissionGrants/{g['id']}"
         + ("  # all users" if g.get("consentType") == "AllPrincipals" else f"  # user {quiet(str(g.get('principalId')))}")
@@ -1990,7 +1991,7 @@ def _consent_evidence(path: _ConsentPath, **extra: Any) -> dict[str, Any]:
         "user_count": len(path.users),
         "user_ids": path.users[:_LISTED],
         **extra,
-        "grant_ids": [g["id"] for g in path.grants[:_LISTED]],
+        "grant_ids": [g["id"] for g in path.grants if g.get("id")][:_LISTED],
     }
 
 
@@ -2043,14 +2044,17 @@ def agent_delegated_exfiltration_path(ctx: RuleContext) -> list[SecurityFinding]
     owasp=("NHI7:2025", "ASI03:2026"),
 )
 def agent_persistent_delegated_access(ctx: RuleContext) -> list[SecurityFinding]:
+    """offline_access does not have to be in the consent. Microsoft: "If any delegated permission is granted, offline_access is
+    implicitly granted" (https://learn.microsoft.com/entra/identity-platform/scopes-oidc). An app asks for it when a user signs in,
+    so whether it holds a refresh token is not known from here: the finding says it can."""
     sensitive = DELEGATED_READ_SCOPES | DELEGATED_ACTION_SCOPES
     out = []
     for entity in _agents(ctx):
-        path = _consent_path(ctx, entity, lambda s: "offline_access" in s and bool(s & sensitive),
-                             sensitive | {"offline_access"})
+        path = _consent_path(ctx, entity, lambda s: bool(s & sensitive), sensitive)
         if not path:
             continue
         scopes = sorted(path.scopes & sensitive)
+        written = "offline_access" in path.scopes
         external = entity.raw_metadata.get("is_external_app") is True
         admins = _admins(ctx, path)
         severity = Severity.HIGH if path.all_users or external or entity.is_orphaned else Severity.MEDIUM
@@ -2058,14 +2062,18 @@ def agent_persistent_delegated_access(ctx: RuleContext) -> list[SecurityFinding]
             entity, "NHI-AGENT-008",
             category=FindingCategory.AI_AGENT_GOVERNANCE,
             severity=_RAISE.get(severity, severity) if admins else severity,
-            title="AI client keeps access to users' data while they are offline",
+            title="AI client can keep access to users' data while they are offline",
             description=(
-                f"AI client '{entity.display_name}' holds offline_access with {', '.join(scopes)}, consented by "
-                f"{_who(path)}. It can keep renewing its tokens and act for those users while they are not signed in."
+                f"AI client '{entity.display_name}' holds delegated permissions that open users' data or act for them "
+                f"({', '.join(scopes)}), consented by {_who(path)}. It can keep renewing its tokens and act for those users "
+                "while they are not signed in: "
+                + ("offline_access is among the consented permissions." if written else
+                   "offline_access is not among the consented permissions, but Microsoft grants it implicitly with any of them.")
             ),
             attack_path_context=(
-                "A refresh token keeps the access alive until someone revokes it. Whoever holds it, an attacker who "
-                "stole it from the agent's runtime or a compromised vendor, reaches each user's data without the user."
+                "A refresh token renews the access until it is revoked or left unused for long. Whoever takes it, with the "
+                "app's own credentials where it has any, from the agent's runtime or from a compromised vendor, reaches each "
+                "user's data without the user. Whether the agent holds such tokens is not known from here."
                 + (" The app is published by another organization." if external else "")
                 + (" The app has no owner, so no one reviews these consents." if entity.is_orphaned else "")
                 + _admin_sentence(admins)
@@ -2075,7 +2083,8 @@ def agent_persistent_delegated_access(ctx: RuleContext) -> list[SecurityFinding]
                 + "\n# Then require admin approval for new consents: Entra admin center, Enterprise apps, Consent "
                   "and permissions."
             ),
-            evidence=_consent_evidence(path, scopes=["offline_access", *scopes], external_app=external,
+            evidence=_consent_evidence(path, scopes=[*(["offline_access"] if written else []), *scopes],
+                                       offline_access_consented=written, external_app=external,
                                        orphaned=entity.is_orphaned, admin_consenters=admins),
         ))
     return out

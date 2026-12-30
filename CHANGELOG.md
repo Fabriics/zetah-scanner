@@ -56,6 +56,11 @@ permission of its own: it can keep the tokens of whoever signed in, and a breach
 finding says who can sign in to the app, names the permissions it does not judge, and suggests, commented out, the call that takes each
 consent back to the sign-in. The page of the vendors shows it too. No new permission or read is needed.
 
+**AI clients that can keep the access.** `NHI-AGENT-008` told an AI client only when `offline_access` was written in the
+consent. Microsoft grants it implicitly with any delegated permission, so every AI client with a consent on mail, files, chats
+or write scopes is now told, and the finding says whether `offline_access` is written there. Expect new findings. The suggested
+commands no longer remove the consents that hold only the sign-in.
+
 **GitHub trusts.**
 - `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it
   (`https://token.actions.githubusercontent.com.example.net`) is now reported as what it is, a trust in someone else, high
