@@ -136,6 +136,8 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
     sharepoint = external_sp("Office 365 SharePoint Online", "f8cdef31-a31e-4b4a-93e4-5f571e91255a",
                              app_id="00000003-0000-0ff1-ce00-000000000000", publisher="Microsoft Services")
     # The same vendor's second app: a breach at Acme reaches both
+    # a sales tool connected to every mailbox with one consent: it holds no permission of its own, only its users' tokens
+    sales = external_sp("Orbit Sales Engagement", "7f3d9b52-0000-4000-8000-000000000b17", publisher="Orbit Revenue Ltd.")
     backup_sp = external_sp("Acme Backup for SharePoint", "4c1e2a6b-0000-4000-8000-0000000acbe0",
                             publisher="Acme Backup Inc.")
     # A third-party AI assistant that users connected to their mail and files themselves
@@ -196,6 +198,7 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
         # every user of the tenant: the in-house helpdesk agent reads SharePoint, and keeps that access offline
         consent(helpdesk, msgraph, "User.Read Sites.Read.All offline_access"),
         consent(payments, msgraph, "User.Read"),
+        consent(sales, msgraph, "openid profile offline_access User.Read Mail.ReadWrite Mail.Send Calendars.ReadWrite"),
         # three users connected the third-party assistant; one of them also let it manage Azure as them
         consent(nimbus, msgraph, "openid profile offline_access User.Read Mail.Read Mail.Send",
                 "sales-lead@demo-corp.example"),
@@ -241,6 +244,7 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
         logged("Consent to application", nimbus, "cfo", 18, False),
         logged("Consent to application", nimbus, "pm", 16, False),
         logged("Consent to application", nimbus, "it-admin", 9, True),
+        logged("Consent to application", sales, "it-admin", 14, True),
     ]
 
     # --- federated credentials (workload identity federation) ------------- #
@@ -318,10 +322,10 @@ def build_demo_snapshot(now: Optional[datetime] = None) -> TenantSnapshot:
     # --- sign-in activity (appId -> last sign-in; absent = never) ---------- #
     by_sp = {sp["id"]: sp["appId"] for sp in sps}
     last_seen = {ci: 0, hr: 240, fin: 1, helpdesk: 3, idauto: 2, payments: 0, spmig: 4, backup: 0, backup_sp: 6, exo: 0,
-                 nimbus: 0, mi_func: 0, mi_aks: 0, mi_agent: 1}
+                 nimbus: 0, sales: 0, mi_func: 0, mi_aks: 0, mi_agent: 1}
     signin = {by_sp[sp]: now - timedelta(days=d, hours=3) for sp, d in last_seen.items()}
     # people use these through a sign-in of their own; every other one signs in by itself
-    kind_of = {helpdesk: "client_for_users", nimbus: "client_for_users", payments: "client_for_users", exo: "api_for_users"}
+    kind_of = {**dict.fromkeys((helpdesk, nimbus, sales, payments), "client_for_users"), exo: "api_for_users"}
     kinds = {by_sp[sp]: {kind_of.get(sp, "client_app_only"): signin[by_sp[sp]]} for sp in last_seen}
     kinds[by_sp[payments]]["api_app_only"] = now - timedelta(days=2)  # the pipeline calls it
 

@@ -28,7 +28,7 @@ CHAINS_NOT_SEARCHED = "Attack chains not fully searched, reads missing or partia
 SIGN_INS_UNUSABLE = "Last sign-in date not usable for"
 # Start of the warning of the collector for the rows of the sign-in report that name no application
 SIGN_INS_NAMELESS = "Sign-in rows without an application id"
-# The one warning that is not about a missing read: what it names was never part of the scanned tenant
+# A warning that is not about a missing read: what it names was never part of the scanned tenant
 OTHER_TENANTS = "Azure subscription(s) of other tenants left out of this scan"
 # How the warnings of the collector start: the only trace of a missing read when the chain rules did not run
 _PARTIAL_WARNINGS = {
@@ -42,6 +42,10 @@ _PARTIAL_WARNINGS = {
     SIGN_INS_UNUSABLE: "sign_ins",
     SIGN_INS_NAMELESS: "sign_ins",
 }
+
+
+# Another one: the permissions were read, and the rule on third-party apps does not know them
+CONSENTS_NOT_JUDGED = "Consented for every user, and not judged:"
 
 
 def partial_reads(warnings: list[str]) -> set[str]:

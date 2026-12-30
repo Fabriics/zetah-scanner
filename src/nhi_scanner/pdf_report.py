@@ -58,7 +58,7 @@ from .readiness import agent_readiness
 from .recheck import EXPECT, PERMISSIONS
 from .commands import _command_part, is_safe_held, looks_held, quiet, safe_remediation
 from .rules import RULES, Rule, RuleConfig, audience_not_read
-from .snapshot import OTHER_TENANTS, SIGN_INS_NAMELESS, creation_date, partial_reads, sign_in_doubt
+from .snapshot import CONSENTS_NOT_JUDGED, OTHER_TENANTS, SIGN_INS_NAMELESS, creation_date, partial_reads, sign_in_doubt
 from .vendors import VENDOR_RULE, Vendor, summary_line, vendor_view
 
 # --------------------------------------------------------------------------- #
@@ -855,7 +855,7 @@ class _Report:
         c.drawString(MARGIN, top - h - 20, "Microsoft Entra ID and Azure: service principals, app registrations, managed "
                                            "identities and AI agents.")
         others = re.compile(r"\d+ " + re.escape(OTHER_TENANTS))
-        if self.missing_reads() or any(not others.fullmatch(w) for w in md.collection_warnings):
+        if self.missing_reads() or any(not others.fullmatch(w) and not w.startswith(CONSENTS_NOT_JUDGED) for w in md.collection_warnings):
             c.drawString(MARGIN, top - h - 35, "Some reads are missing or partial: see Methodology & coverage.")
 
         c.setFillColor(colors.white)
@@ -1521,7 +1521,7 @@ class _Report:
             "exposed at once.")
         out += [self.para(_t(summary_line(vendors) or "")), Spacer(1, 8)]
         w = CONTENT_W
-        widths = [w * 0.24, w * 0.15, w * 0.45, w * 0.16]
+        widths = [w * 0.24, w * 0.15, w * 0.39, w * 0.22]
         rows: list[list[Any]] = []
         header_rows: list[int] = []
         listed = apps_listed = 0
@@ -1551,6 +1551,13 @@ class _Report:
                     perms += "<br/>Exchange or SharePoint not read"
                 consents = ("Not read" if not a.delegated_read else "None" if not a.delegated_scopes else
                             f"{a.delegated_scopes} scope(s)" + ("<br/>for all users" if a.delegated_all_users else ""))
+                named = list(dict.fromkeys(p.permission for p in a.consented))
+                if a.delegated_all_users and not a.consents_judged:
+                    consents += "<br/>Not judged in this scan"
+                if named:
+                    consents += "<br/>" + "<br/>".join(f"<font name='{MONO}' size=7>{_t(n, 60)}</font>" for n in named[:PERMISSION_ROWS])
+                    if len(named) > PERMISSION_ROWS:
+                        consents += f"<br/>and {len(named) - PERMISSION_ROWS} more"
                 rows.append([self.para(self.entity_label(e), "cell"), self.para(status, "cell"),
                              self.para(perms, "cell"), self.para(consents, "cell")])
         style = [s for r in header_rows for s in (
@@ -1564,7 +1571,8 @@ class _Report:
         out += [Spacer(1, 6), self.para(
             "Application permissions are read on Microsoft Graph, Exchange Online and SharePoint Online. Write "
             "permissions can change data or send mail on behalf of the organization. Delegated consents act as the "
-            "user who signs in, within that user's own access.", "small")]
+            "user who signs in, within that user's own access: the ones named were consented for every user and open "
+            "data or power.", "small")]
         return out
 
     def _vendor_label(self, v: Vendor) -> str:
@@ -1660,7 +1668,10 @@ class _Report:
                           if not self.read_in_full(r)
                           else "Pass")
             else:
-                status = f"<font color='{_hex(MUTED)}'>{_t(REQUIREMENT_LABEL.get(r.requires or '', 'Skipped'))}</font>"
+                # another rule ran on the same data: it was there, and this one was not
+                newer = any(o.rule_id in evaluated for o in RULES if o.requires == r.requires)
+                why = "Skipped: not in the version that made this scan" if newer else REQUIREMENT_LABEL.get(r.requires or "", "Skipped")
+                status = f"<font color='{_hex(MUTED)}'>{_t(why)}</font>"
             rule_rows.append([
                 self.para(_t(r.rule_id), "mono"), self.para(CATEGORY_LABEL[r.category], "cell"),
                 self.para(_t(r.title), "cell"),
@@ -1716,7 +1727,7 @@ class _Report:
             "An app registration and its service principal are separate objects in Entra and are listed as two "
             "identities, so identity counts are higher than the number of applications.",
             "Delegated permissions are read as consents in this tenant. They act within each user's own access, "
-            "which is not evaluated, and only consents to AI agents are judged by the checks.",
+            "which is not evaluated. The checks judge the consents of AI agents, and those of third-party apps for every user.",
             "Federated credentials are judged for GitHub Actions only. An issuer that imitates GitHub's is recognised "
             "when it starts exactly like it, not when it is misspelled, and whether the GitHub organization in a trust, "
             "or the enterprise its issuer names, is yours is not checked. Branch and environment protection rules live in "
