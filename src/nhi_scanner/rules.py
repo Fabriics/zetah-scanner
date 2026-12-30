@@ -203,10 +203,11 @@ _SCOPE_WRITES = re.compile(r"write|send|edit|update|creds|enable|manage|fullcont
 _ONLY_SIGN_IN = {s.lower() for s in SIGN_IN_SCOPES}  # not worth a line
 _FEW_USERS = 100  # an app only so many users can sign in to, assigned one by one, is one level lower
 # Mail clients that run on the user's device, from the list Microsoft keeps for its consent policies: their tokens are usually there,
-# not at the vendor. Spark is on that list too, and is judged as any other: where it keeps the tokens was not verified
+# not at the vendor. Two more on that list are judged as any other app: Spark, because where it keeps the tokens was not verified, and
+# eM Client, because attackers copy whole stolen mailboxes with it
 _DEVICE_MAIL_CLIENTS = {
-    "f8d98a96-0999-43f5-8af3-69971c7bb423", "e9a7fea1-1cc0-4cd9-a31b-9137ca5deedd", "8acd33ea-7197-4a96-bc33-d7cc7101262f",
-    "2cee05de-2b8f-45a2-8289-2a06ca32c4c8", "9e5f94bc-e8a4-4e73-b8be-63364c29d753"}  # Apple Mail, eM Client, Samsung, Android, Thunderbird
+    "f8d98a96-0999-43f5-8af3-69971c7bb423", "8acd33ea-7197-4a96-bc33-d7cc7101262f",
+    "2cee05de-2b8f-45a2-8289-2a06ca32c4c8", "9e5f94bc-e8a4-4e73-b8be-63364c29d753"}  # Apple Mail, Samsung, Android, Thunderbird
 
 AZURE_ACCESS_CONTROL_ROLES = {"Owner", "User Access Administrator", "Role Based Access Control Administrator"}
 MULTI_TENANT_AUDIENCES = {"AzureADMultipleOrgs", "AzureADandPersonalMicrosoftAccount"}
