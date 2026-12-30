@@ -204,7 +204,8 @@ _ONLY_SIGN_IN = {s.lower() for s in SIGN_IN_SCOPES}  # not worth a line
 _FEW_USERS = 100  # an app only so many users can sign in to, assigned one by one, is one level lower
 # Mail clients that run on the user's device, from the list Microsoft keeps for its consent policies: their tokens are usually there,
 # not at the vendor. Two more on that list are judged as any other app: Spark, because where it keeps the tokens was not verified, and
-# eM Client, because attackers copy whole stolen mailboxes with it
+# eM Client, because attackers can keep a copy of a whole compromised mailbox with it
+# (https://www.triskelelabs.com/resources/business-email-compromise-bec)
 _DEVICE_MAIL_CLIENTS = {
     "f8d98a96-0999-43f5-8af3-69971c7bb423", "8acd33ea-7197-4a96-bc33-d7cc7101262f",
     "2cee05de-2b8f-45a2-8289-2a06ca32c4c8", "9e5f94bc-e8a4-4e73-b8be-63364c29d753"}  # Apple Mail, Samsung, Android, Thunderbird

@@ -158,7 +158,7 @@ def test_a_mail_client_on_the_device_is_told_as_one():
     thunderbird = client("9E5F94BC-e8a4-4e73-b8be-63364c29d753")
     assert thunderbird.severity is Severity.MEDIUM and "runs on the user's device" in thunderbird.attack_path_context and thunderbird.evidence["device_mail_client"]
     assert "vendor's servers, a breach" not in thunderbird.attack_path_context
-    assert client("e9a7fea1-1cc0-4cd9-a31b-9137ca5deedd").severity is Severity.HIGH  # eM Client: attackers copy stolen mailboxes with it
+    assert client("e9a7fea1-1cc0-4cd9-a31b-9137ca5deedd").severity is Severity.HIGH  # eM Client: attackers can copy a compromised mailbox with it
     other = client("app-crm")
     assert other.severity is Severity.HIGH and "If it keeps them on the vendor's servers, a breach" in other.attack_path_context
     assert client("9e5f94bc-e8a4-4e73-b8be-63364c29d753", "Mail.Read Directory.AccessAsUser.All").severity is Severity.HIGH
