@@ -97,7 +97,7 @@ def test_a_consent_without_an_id_does_not_take_the_scan_with_it(missing):
     for rule in ("NHI-AGENT-006", "NHI-AGENT-008"):
         f = findings(p, rule)["Nimbus AI Assistant"]
         assert f.evidence["user_count"] == 1 and f.evidence["grant_ids"] == [] and "oauth2PermissionGrants/" not in f.remediation_cli
-        assert "# 1 more without an id" in f.remediation_cli and "consented for 1 user" in f.description
+        assert "# 1 more came without an id: read them again" in f.remediation_cli and "consented for 1 user" in f.description
 
 
 @pytest.mark.parametrize("scope", ["Mail.Send", "Mail.Send offline_access"])
@@ -125,6 +125,41 @@ def test_a_disabled_app_renews_nothing_until_someone_enables_it(scope):
 def test_the_api_of_a_permission_counts(api, scope, told):
     f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope, user="u-1", resource=api)), "NHI-AGENT-008").get("Nimbus AI Assistant")
     assert (f.evidence["scopes"] if f else None) == ([told] if told else None)
+
+
+OWN_RIGHTS = "The administrative permissions among these give only what each user's own rights allow."
+
+
+@pytest.mark.parametrize("api, scope, administrative", [
+    ("Microsoft Graph", "Policy.ReadWrite.ConditionalAccess", True), ("Microsoft Graph", "Mail.Read BitlockerKey.Read.All", True),
+    ("Windows Azure Service Management API", "user_impersonation", True), ("Office 365 Exchange Online", "Exchange.Manage", True),
+    ("Microsoft Graph", "Mail.Read Calendars.ReadWrite", False), ("Office 365 SharePoint Online", "AllSites.Read", False),
+])
+def test_an_administrative_permission_promises_no_more_than_the_user_can_do(api, scope, administrative):
+    """"the application can't access anything the signed-in user couldn't access" (learn.microsoft.com/graph/permissions-overview)"""
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope, user="u-1", resource=api)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert (OWN_RIGHTS in f.attack_path_context) is administrative
+    assert "user's data" not in f.title + f.attack_path_context and "acts with each user's rights" in f.attack_path_context
+
+
+def test_a_long_list_of_permissions_is_cut_in_the_text_and_whole_in_the_evidence():
+    many = [f"Policy.ReadWrite.{chr(65 + n // 26)}{chr(65 + n % 26)}" for n in range(500)]
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", " ".join(many)),
+                           lambda s: grant(s, "Nimbus AI Assistant", "Mail.Read", user="u-1")), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert len(f.evidence["scopes"]) == 501 and len(f.evidence["scopes_for_all_users"]) == 500
+    assert "and 481 more)" in f.description and "and 480 more) and for 1 user (the others)" in f.description and len(f.description) < 2500
+
+
+@pytest.mark.parametrize("api, name, told", [
+    ("Microsoft Graph", "MailboxSettings.ReadWrite", "MailboxSettings.ReadWrite"), ("Microsoft Graph", "Mail.Read", "Mail.Read"),
+    ("Office 365 Exchange Online", "EWS.AccessAsUser.All", "Office 365 Exchange Online EWS.AccessAsUser.All"),
+])
+def test_a_permission_written_in_two_ways_is_one(api, name, told):
+    for first, second in ((name, name.lower()), (name.lower(), name)):
+        f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", first, resource=api),
+                               lambda s: grant(s, "Nimbus AI Assistant", second, user="u-3", resource=api)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+        assert f.evidence["scopes"] == f.evidence["scopes_for_all_users"] == [told]
+        assert "the others" not in f.description
 
 
 def test_the_evidence_says_which_permissions_are_for_every_user():

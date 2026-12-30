@@ -60,7 +60,7 @@ consent back to the sign-in. The page of the vendors shows it too. No new permis
 consent, and knew only some permissions of Microsoft Graph. Microsoft grants `offline_access` implicitly with any delegated
 permission, so the rule no longer needs it, and says whether it is written there. It now judges the permissions that
 `NHI-PERM-005` rates high, IMAP, Exchange Web Services and SharePoint included. Expect new findings. The rule stays silent on
-permissions that only read calendars or contacts, and on APIs it does not know.
+every other permission, such as those that only read calendars, contacts or the directory, and on APIs it does not know.
 - the evidence of `NHI-AGENT-006` and `NHI-AGENT-008` has the permissions consented for every user (`scopes_for_all_users`), and
   the text no longer says "for every user" of those that only some users have
 - the suggested commands leave out the consents that hold only the sign-in, and the one for every user is commented out: without

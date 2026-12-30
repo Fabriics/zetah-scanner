@@ -201,9 +201,10 @@ _CONSENT_REACH: dict[str, tuple[tuple[str, str, Severity, str], ...]] = {
 }
 _CONSENT_APIS = {MS_GRAPH_APP_ID: "Microsoft Graph", ARM_APP_ID: "Azure Resource Manager", **RESOURCE_APIS}
 # The same permissions for an AI client, by the names of _consent_scopes(): those that open mail, files, chats or the user's power
-_REACHES_FAR = re.compile("|".join(
+_REACHES_FAR, _ADMIN_POWER = (re.compile("|".join(
     ("" if app_id == MS_GRAPH_APP_ID else re.escape(_CONSENT_APIS[app_id] + " ")) + f"(?:{pattern})"
-    for app_id, reach in _CONSENT_REACH.items() for pattern, _, sev, _ in reach if sev is Severity.HIGH), re.IGNORECASE)
+    for app_id, reach in _CONSENT_REACH.items() for pattern, impact, sev, _ in reach if sev is Severity.HIGH and impact in impacts),
+    re.IGNORECASE) for impacts in (("user_data", "user_power"), ("user_power",)))
 _SCOPE_WRITES = re.compile(r"write|send|edit|update|creds|enable|manage|fullcontrol|accessasuser|full_access|import|user_impersonation|privileged", re.IGNORECASE)
 _ONLY_SIGN_IN = {s.lower() for s in SIGN_IN_SCOPES}  # not worth a line
 _FEW_USERS = 100  # an app only so many users can sign in to, assigned one by one, is one level lower
@@ -1884,6 +1885,7 @@ _ISSUED_TOKENS = (
     "# Access tokens already issued stay valid until they expire: usually within 90 minutes, up to 28 hours for the apps that",
     "# use continuous access evaluation.",
 )
+_NAMED = 20  # permissions named in a sentence
 _LISTED = 50  # grants and users listed in evidence and remediation; the counts stay exact
 
 
@@ -1910,13 +1912,27 @@ def _api_of(ctx: RuleContext) -> dict[Any, tuple[Any, Any]]:
     return ctx.cache["api_of"]
 
 
+def _one_spelling(ctx: RuleContext) -> dict[tuple[Any, str], str]:
+    """Entra keeps the case a permission was asked with: written in two ways it is still one. Capitals sort first."""
+    if "spelling" not in ctx.cache:
+        out: dict[tuple[Any, str], str] = {}
+        for g in ctx.snap.delegated_permission_grants or []:
+            for scope in (g.get("scope") or "").split():
+                key = (g.get("resourceId"), scope.lower())
+                out[key] = min(scope, out.get(key, scope))
+        ctx.cache["spelling"] = out
+    return ctx.cache["spelling"]
+
+
 def _consent_scopes(ctx: RuleContext, grants: list[dict[str, Any]]) -> set[str]:
     """Microsoft Graph's by their name, those of the other APIs that open data with the API in front."""
     out: set[str] = set()
+    spelling = _one_spelling(ctx)
     for g in grants:
         app_id = _api_of(ctx).get(g.get("resourceId"), (None, None))[0]
         for scope in (g.get("scope") or "").split():
             low = scope.lower()
+            scope = spelling[g.get("resourceId"), low]
             if low == "offline_access":
                 out.add("offline_access")
             elif app_id == MS_GRAPH_APP_ID:
@@ -1982,13 +1998,18 @@ _RAISE = {Severity.MEDIUM: Severity.HIGH, Severity.HIGH: Severity.CRITICAL}
 _LOWER = {Severity.HIGH: Severity.MEDIUM, Severity.MEDIUM: Severity.LOW}
 
 
+def _named(scopes: list[str]) -> str:
+    """For a text: the evidence has them all."""
+    return ", ".join(scopes[:_NAMED]) + (f" and {len(scopes) - _NAMED} more" if len(scopes) > _NAMED else "")
+
+
 def _who(path: _ConsentPath) -> str:
     # not "by" users: an administrator can also write a consent for a single user
     some = f"for {path.some} user{'s' if path.some != 1 else ''}"
     if not path.for_all:
         return some
     everybody = "by an administrator for every user of the tenant"
-    return f"{everybody} ({', '.join(path.for_all)}) and {some} (the others)" if path.some else everybody
+    return f"{everybody} ({_named(path.for_all)}) and {some} (the others)" if path.some else everybody
 
 
 def _revoke_grants(entity: NHIEntity, grants: list[dict[str, Any]]) -> str:
@@ -2002,7 +2023,8 @@ def _revoke_grants(entity: NHIEntity, grants: list[dict[str, Any]]) -> str:
         for g in grants[:_LISTED]
     ]
     if nameless:
-        lines.append(f"# {nameless} more without an id in what Microsoft Graph answered: remove by hand, in the app's permissions.")
+        lines.append(f"# {nameless} more came without an id: read them again with az rest --url "
+                     f"'{GRAPH_API}/oauth2PermissionGrants?$filter=clientId eq %27{entity.entity_id}%27'")
     if len(grants) > _LISTED:
         lines.append(
             f"# ...and {len(grants) - _LISTED} more. List them: az rest --url "
@@ -2052,7 +2074,7 @@ def agent_delegated_exfiltration_path(ctx: RuleContext) -> list[SecurityFinding]
             title="AI client can read users' data and send it out on their behalf",
             description=(
                 f"AI client '{entity.display_name}' holds delegated permissions that combine reading data "
-                f"({', '.join(reads)}) with an egress channel ({', '.join(egress)}), consented {_who(path)}."
+                f"({_named(reads)}) with an egress channel ({_named(egress)}), consented {_who(path)}."
             ),
             attack_path_context=(
                 "Indirect prompt injection: a mail or document with hidden instructions reaches the agent while it "
@@ -2093,10 +2115,10 @@ def agent_persistent_delegated_access(ctx: RuleContext) -> list[SecurityFinding]
             entity, "NHI-AGENT-008",
             category=FindingCategory.AI_AGENT_GOVERNANCE,
             severity=_RAISE.get(severity, severity) if admins else severity,
-            title="AI client can keep access to users' data while they are offline",
+            title="AI client can keep acting for users while they are offline",
             description=(
                 f"AI client '{entity.display_name}' holds delegated permissions that open users' data or act for them "
-                f"({', '.join(scopes)}), consented {_who(path)}. "
+                f"({_named(scopes)}), consented {_who(path)}. "
                 + ("It can keep renewing its tokens and act for those users while they are not signed in: " if entity.is_enabled else
                    "The app is disabled, so its tokens cannot be renewed until someone enables it. From then on it can act for those "
                    "users while they are not signed in: ")
@@ -2106,8 +2128,10 @@ def agent_persistent_delegated_access(ctx: RuleContext) -> list[SecurityFinding]
             attack_path_context=(
                 "A refresh token renews the access until it expires or is revoked, and for most apps each use makes it last longer. "
                 "Whoever takes it, with the app's own credentials where it has any, from the agent's runtime, from the user's "
-                "device or from a compromised vendor, reaches each "
-                "user's data without the user. Whether the agent holds such tokens is not known from here."
+                "device or from a compromised vendor, acts with each "
+                "user's rights without the user. Whether the agent holds such tokens is not known from here."
+                + (" The administrative permissions among these give only what each user's own rights allow."
+                   if any(map(_ADMIN_POWER.fullmatch, scopes)) else "")
                 + (" While the app is disabled no token can be renewed." if not entity.is_enabled else "")
                 + (" The app is published by another organization." if external else "")
                 + (" The app has no owner, so no one reviews these consents." if entity.is_orphaned else "")
