@@ -1896,6 +1896,7 @@ class _ConsentPath:
     scopes: set[str]
     grants: list[dict[str, Any]]
     for_all: list[str]  # the relevant scopes consented for every user, also when others only for some
+    some: int  # users on the path who have a relevant scope that is not for every user
 
 
 @lru_cache(maxsize=None)
@@ -1943,16 +1944,18 @@ def _consent_path(
     scopes = set(tenant_scopes) if all_users else set()
     grants = [g for g in c["all_users"] if carries(g)]
     users = []
+    some = 0
     for user, user_grants in sorted(c["users"].items()):
         effective = tenant_scopes | _consent_scopes(ctx, user_grants)
         if test(effective):
             users.append(user)
+            some += any(map(relevant, effective - tenant_scopes))
             scopes |= effective
             grants += [g for g in user_grants if carries(g)]
     if not all_users and not users:
         return None
     return _ConsentPath(all_users=all_users, users=users, scopes=scopes, grants=grants,
-                        for_all=sorted(filter(relevant, tenant_scopes)))
+                        for_all=sorted(filter(relevant, tenant_scopes)), some=some)
 
 
 def _admins(ctx: RuleContext, path: _ConsentPath) -> list[dict[str, Any]]:
@@ -1980,10 +1983,12 @@ _LOWER = {Severity.HIGH: Severity.MEDIUM, Severity.MEDIUM: Severity.LOW}
 
 
 def _who(path: _ConsentPath) -> str:
-    if path.all_users:
-        return "by an administrator for every user of the tenant"
-    # not "by": an administrator can also write a consent for a single user
-    return f"for {len(path.users)} user{'s' if len(path.users) != 1 else ''}"
+    # not "by" users: an administrator can also write a consent for a single user
+    some = f"for {path.some} user{'s' if path.some != 1 else ''}"
+    if not path.for_all:
+        return some
+    everybody = "by an administrator for every user of the tenant"
+    return f"{everybody} ({', '.join(path.for_all)}) and {some} (the others)" if path.some else everybody
 
 
 def _revoke_grants(entity: NHIEntity, grants: list[dict[str, Any]]) -> str:

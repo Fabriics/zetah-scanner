@@ -135,6 +135,24 @@ def test_the_evidence_says_which_permissions_are_for_every_user():
     assert (f8.evidence["all_users"], f6.evidence["all_users"]) == (True, False)  # only that user has both
 
 
+EVERYBODY = "consented by an administrator for every user of the tenant"
+
+
+@pytest.mark.parametrize("rule", ["NHI-AGENT-006", "NHI-AGENT-008"])
+@pytest.mark.parametrize("for_all, for_some, told", [
+    ("Mail.Read Mail.Send", {}, EVERYBODY),
+    ("Mail.Read Mail.Send", {"u-1": "User.Read", "u-2": "mail.read"}, EVERYBODY),  # they add nothing to what everybody has
+    ("Mail.Read Mail.Send", {"u-1": "Files.Read", "u-2": "User.Read"}, f"{EVERYBODY} (Mail.Read, Mail.Send) and for 1 user (the others)"),
+    ("Mail.Read", {"u-1": "Mail.Send", "u-2": "Mail.Send"}, f"{EVERYBODY} (Mail.Read) and for 2 users (the others)"),
+    ("User.Read", {"u-1": "Mail.Read Mail.Send"}, "consented for 1 user"),
+])
+def test_the_text_says_for_whom_each_permission_is(rule, for_all, for_some, told):
+    p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", for_all),
+                  *[lambda s, u=u, scope=scope: grant(s, "Nimbus AI Assistant", scope, user=u) for u, scope in for_some.items()])
+    said = findings(p, rule)["Nimbus AI Assistant"].description
+    assert f", {told}." in said and said.count("consented by") + said.count("consented for") == 1
+
+
 def test_only_the_consents_that_open_data_are_revoked():
     p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", "openid offline_access User.Read"),
                   lambda s: grant(s, "Nimbus AI Assistant", "Mail.Read", user="u-1"),
