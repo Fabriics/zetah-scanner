@@ -56,6 +56,17 @@ permission of its own: it can keep the tokens of whoever signed in, and a breach
 finding says who can sign in to the app, names the permissions it does not judge, and suggests, commented out, the call that takes each
 consent back to the sign-in. The page of the vendors shows it too. No new permission or read is needed.
 
+**AI clients that can keep the access.** `NHI-AGENT-008` told an AI client only when `offline_access` was written in the
+consent, and knew only some permissions of Microsoft Graph. Microsoft grants `offline_access` implicitly with any delegated
+permission, so the rule no longer needs it, and says whether it is written there. It now judges the permissions that
+`NHI-PERM-005` rates high, IMAP, Exchange Web Services and SharePoint included. Expect new findings. The rule stays silent on
+every other permission, such as those that only read calendars, contacts or the directory, and on APIs it does not know.
+- the evidence of `NHI-AGENT-006` and `NHI-AGENT-008` has the permissions consented for every user (`scopes_for_all_users`), and
+  the text no longer says "for every user" of those that only some users have
+- the suggested commands leave out the consents that hold only the sign-in, and the one for every user is commented out: without
+  it the app stops for the whole tenant
+- on a disabled app the finding says that its tokens cannot be renewed until someone enables it
+
 **GitHub trusts.**
 - `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it
   (`https://token.actions.githubusercontent.com.example.net`) is now reported as what it is, a trust in someone else, high

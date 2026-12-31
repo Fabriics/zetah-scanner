@@ -1,4 +1,4 @@
-"""Delegated consents to AI clients: NHI-AGENT-006 (read and send) and NHI-AGENT-008 (offline access)."""
+"""Delegated consents to AI clients: NHI-AGENT-006 (read and send) and NHI-AGENT-008 (access while users are offline)."""
 
 from datetime import datetime, timezone
 
@@ -59,11 +59,161 @@ def test_offline_access_on_sensitive_scopes(demo):
     assert nimbus.evidence["user_count"] == 3  # the calendar-only user is not counted
     assert "Azure Resource Manager user_impersonation" in nimbus.evidence["scopes"]
     assert len(nimbus.evidence["grant_ids"]) == 4
+    assert nimbus.evidence["offline_access_consented"] is True and "offline_access is among" in nimbus.description
 
     helpdesk = hits["Helpdesk Assistant"]
     assert helpdesk.severity is Severity.HIGH and helpdesk.evidence["all_users"] is True
     assert helpdesk.evidence["scopes"] == ["offline_access", "Sites.Read.All"]
     assert "Helpdesk Assistant" not in findings(demo, "NHI-AGENT-006")  # it reads, but cannot send
+
+
+@pytest.mark.parametrize("user", [None, "u-1"])
+@pytest.mark.parametrize("scope", ["Mail.Read", "openid mail.read", "Files.ReadWrite.All", "Mail.Send User.Read"])
+def test_offline_access_does_not_have_to_be_in_the_consent(scope, user):
+    """Microsoft: "If any delegated permission is granted, offline_access is implicitly granted"."""
+    without = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope, user=user)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    written = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope + " OFFLINE_ACCESS", user=user)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert (without.severity, without.finding_id, without.remediation_cli) == (written.severity, written.finding_id, written.remediation_cli)
+    assert "offline_access is not among" in without.description and "offline_access is among" in written.description
+    # what the consent says stays as it is written: the permission that nobody gave is not in the list
+    assert (without.evidence["offline_access_consented"], written.evidence["offline_access_consented"]) == (False, True)
+    assert written.evidence["scopes"] == ["offline_access", *without.evidence["scopes"]]
+    assert "is not known from here" in without.attack_path_context
+
+
+@pytest.mark.parametrize("scope", ["openid profile email offline_access User.Read", "Calendars.Read", "", "offline_access", None])
+def test_a_consent_that_opens_no_data_is_no_finding(scope):
+    assert "Nimbus AI Assistant" not in findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope)), "NHI-AGENT-008")
+
+
+@pytest.mark.parametrize("missing", [True, False])
+def test_a_consent_without_an_id_does_not_take_the_scan_with_it(missing):
+    snap = build_demo_snapshot(NOW)
+    broken = grant(snap, "Nimbus AI Assistant", "Mail.Read Mail.Send", user="u-1") | {"id": None}
+    if missing:
+        del broken["id"]
+    snap.delegated_permission_grants = [broken]
+    p = run_scan(snap, now=NOW)
+    for rule in ("NHI-AGENT-006", "NHI-AGENT-008"):
+        f = findings(p, rule)["Nimbus AI Assistant"]
+        assert f.evidence["user_count"] == 1 and f.evidence["grant_ids"] == [] and "oauth2PermissionGrants/" not in f.remediation_cli
+        assert "# 1 more came without an id: read them again" in f.remediation_cli and "consented for 1 user" in f.description
+
+
+@pytest.mark.parametrize("scope", ["Mail.Send", "Mail.Send offline_access"])
+def test_a_disabled_app_renews_nothing_until_someone_enables_it(scope):
+    snap = build_demo_snapshot(NOW)
+    next(sp for sp in snap.service_principals if sp["displayName"] == "Nimbus AI Assistant")["accountEnabled"] = False
+    snap.delegated_permission_grants = [grant(snap, "Nimbus AI Assistant", scope)]
+    p = run_scan(snap, now=NOW)
+    off = findings(p, "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert "cannot be renewed until someone enables it" in off.description and "It can keep renewing" not in off.description
+    assert "no token can be renewed" in off.attack_path_context
+    assert "disabled" in findings(p, "NHI-PERM-005")["Nimbus AI Assistant"].attack_path_context  # the two say the same
+    on = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert "It can keep renewing" in on.description and "disabled" not in on.description + on.attack_path_context
+
+
+@pytest.mark.parametrize("api, scope, told", [
+    ("Office 365 Exchange Online", "ews.accessasuser.all", "Office 365 Exchange Online ews.accessasuser.all"),
+    ("Office 365 SharePoint Online", "AllSites.FullControl", "Office 365 SharePoint Online AllSites.FullControl"),
+    ("Microsoft Graph", "Notes.Read", "Notes.Read"), ("Microsoft Graph", "Policy.ReadWrite.ConditionalAccess", "Policy.ReadWrite.ConditionalAccess"),
+    ("Office 365 Exchange Online", "Calendars.Read", None), ("Office 365 SharePoint Online", "User.Read", None),
+    ("Microsoft Graph", "Mail.ReadBasic", None), ("Microsoft Graph", "Files.ReadWrite.AppFolder", None), ("Microsoft Graph", "AllSites.Read", None),
+    ("Microsoft Graph", "Calendars.ReadWrite", "Calendars.ReadWrite"),
+])
+def test_the_api_of_a_permission_counts(api, scope, told):
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope, user="u-1", resource=api)), "NHI-AGENT-008").get("Nimbus AI Assistant")
+    assert (f.evidence["scopes"] if f else None) == ([told] if told else None)
+
+
+OWN_RIGHTS = "The administrative permissions among these give only what each user's own rights allow."
+
+
+@pytest.mark.parametrize("api, scope, administrative", [
+    ("Microsoft Graph", "Policy.ReadWrite.ConditionalAccess", True), ("Microsoft Graph", "Mail.Read BitlockerKey.Read.All", True),
+    ("Windows Azure Service Management API", "user_impersonation", True), ("Office 365 Exchange Online", "Exchange.Manage", True),
+    ("Microsoft Graph", "Mail.Read Calendars.ReadWrite", False), ("Office 365 SharePoint Online", "AllSites.Read", False),
+])
+def test_an_administrative_permission_promises_no_more_than_the_user_can_do(api, scope, administrative):
+    """"the application can't access anything the signed-in user couldn't access" (learn.microsoft.com/graph/permissions-overview)"""
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", scope, user="u-1", resource=api)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert (OWN_RIGHTS in f.attack_path_context) is administrative
+    assert "user's data" not in f.title + f.attack_path_context and "acts with each user's rights" in f.attack_path_context
+
+
+def test_a_long_list_of_permissions_is_cut_in_the_text_and_whole_in_the_evidence():
+    many = [f"Policy.ReadWrite.{chr(65 + n // 26)}{chr(65 + n % 26)}" for n in range(500)]
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", " ".join(many)),
+                           lambda s: grant(s, "Nimbus AI Assistant", "Mail.Read", user="u-1")), "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert len(f.evidence["scopes"]) == 501 and len(f.evidence["scopes_for_all_users"]) == 500
+    assert "and 481 more)" in f.description and "and 480 more) and for 1 user (the others)" in f.description and len(f.description) < 2500
+
+
+@pytest.mark.parametrize("api, name, told", [
+    ("Microsoft Graph", "MailboxSettings.ReadWrite", "MailboxSettings.ReadWrite"), ("Microsoft Graph", "Mail.Read", "Mail.Read"),
+    ("Office 365 Exchange Online", "EWS.AccessAsUser.All", "Office 365 Exchange Online EWS.AccessAsUser.All"),
+])
+def test_a_permission_written_in_two_ways_is_one(api, name, told):
+    for first, second in ((name, name.lower()), (name.lower(), name)):
+        f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", first, resource=api),
+                               lambda s: grant(s, "Nimbus AI Assistant", second, user="u-3", resource=api)), "NHI-AGENT-008")["Nimbus AI Assistant"]
+        assert f.evidence["scopes"] == f.evidence["scopes_for_all_users"] == [told]
+        assert "the others" not in f.description
+
+
+def test_the_spelling_of_another_app_changes_nothing_here():
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", "IMAP.AccessAsUser.All", user="u-1"),
+                           lambda s: grant(s, "Helpdesk Assistant", "IMAP.ACCESSASUSER.ALL", user="u-1")), "NHI-AGENT-008")
+    assert f["Nimbus AI Assistant"].evidence["scopes"] == ["IMAP.AccessAsUser.All"]
+    assert f["Helpdesk Assistant"].evidence["scopes"] == ["IMAP.ACCESSASUSER.ALL"]
+
+
+@pytest.mark.parametrize("without_id", [True, False])
+def test_the_read_of_the_consents_can_be_copied_as_it_is(without_id):
+    snap = build_demo_snapshot(NOW)
+    many = [grant(snap, "Nimbus AI Assistant", "Mail.Read", user=f"u-{n}", gid=f"g{n:03}") for n in range(1 if without_id else 60)]
+    if without_id:
+        many[0]["id"] = None
+    snap.delegated_permission_grants = many
+    said = findings(run_scan(snap, now=NOW), "NHI-AGENT-008")["Nimbus AI Assistant"].remediation_cli
+    url = f"https://graph.microsoft.com/v1.0/servicePrincipals/{sp_id(snap, 'Nimbus AI Assistant')}/oauth2PermissionGrants"
+    assert [line.split("az rest --url ")[1] for line in said.splitlines() if "az rest --url " in line] == [url]
+
+
+def test_the_evidence_says_which_permissions_are_for_every_user():
+    p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", "openid offline_access Mail.Read"),
+                  lambda s: grant(s, "Nimbus AI Assistant", "Mail.Send Files.Read", user="u-1"))
+    f8, f6 = (findings(p, r)["Nimbus AI Assistant"] for r in ("NHI-AGENT-008", "NHI-AGENT-006"))
+    assert f8.evidence["scopes_for_all_users"] == f6.evidence["scopes_for_all_users"] == ["Mail.Read"]
+    assert (f8.evidence["all_users"], f6.evidence["all_users"]) == (True, False)  # only that user has both
+
+
+EVERYBODY = "consented by an administrator for every user of the tenant"
+
+
+@pytest.mark.parametrize("rule", ["NHI-AGENT-006", "NHI-AGENT-008"])
+@pytest.mark.parametrize("for_all, for_some, told", [
+    ("Mail.Read Mail.Send", {}, EVERYBODY),
+    ("Mail.Read Mail.Send", {"u-1": "User.Read", "u-2": "mail.read"}, EVERYBODY),  # they add nothing to what everybody has
+    ("Mail.Read Mail.Send", {"u-1": "Files.Read", "u-2": "User.Read"}, f"{EVERYBODY} (Mail.Read, Mail.Send) and for 1 user (the others)"),
+    ("Mail.Read", {"u-1": "Mail.Send", "u-2": "Mail.Send"}, f"{EVERYBODY} (Mail.Read) and for 2 users (the others)"),
+    ("User.Read", {"u-1": "Mail.Read Mail.Send"}, "consented for 1 user"),
+])
+def test_the_text_says_for_whom_each_permission_is(rule, for_all, for_some, told):
+    p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", for_all),
+                  *[lambda s, u=u, scope=scope: grant(s, "Nimbus AI Assistant", scope, user=u) for u, scope in for_some.items()])
+    said = findings(p, rule)["Nimbus AI Assistant"].description
+    assert f", {told}." in said and said.count("consented by") + said.count("consented for") == 1
+
+
+def test_only_the_consents_that_open_data_are_revoked():
+    p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", "openid offline_access User.Read"),
+                  lambda s: grant(s, "Nimbus AI Assistant", "Mail.Read", user="u-1"),
+                  lambda s: grant(s, "Nimbus AI Assistant", "offline_access User.Read", user="u-2"))
+    f = findings(p, "NHI-AGENT-008")["Nimbus AI Assistant"]
+    assert f.evidence["user_ids"] == ["u-1"] and f.evidence["grant_ids"] == ["g-Nimbus AI Assistant-u-1-Microsoft Graph"]
+    assert f.evidence["offline_access_consented"] is True  # for every user, so for this one too
 
 
 def test_clients_that_are_not_ai_agents_are_recorded_not_judged(demo):
@@ -79,7 +229,6 @@ def test_tenant_wide_read_and_send_is_high():
     f = findings(p, "NHI-AGENT-006")["Nimbus AI Assistant"]
     assert f.severity is Severity.HIGH and f.evidence["all_users"] is True
     assert "every user of the tenant" in f.description
-    assert "Nimbus AI Assistant" not in findings(p, "NHI-AGENT-008")  # no offline_access
 
 
 def test_a_user_path_can_combine_tenant_and_personal_consents():
