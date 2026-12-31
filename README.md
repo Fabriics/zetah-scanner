@@ -124,7 +124,7 @@ affected rules are skipped, never guessed.
 | NHI-AGENT-003 | AI agent that can read data and send it out: an exfiltration path | NHI5, ASI02 |
 | NHI-AGENT-004 | AI agent authenticating with static client secrets | NHI2, ASI03 |
 | NHI-AGENT-005 | multi-tenant AI agent app | NHI9, ASI04 |
-| NHI-AGENT-006 | AI client whose delegated consents let it read users' data and send it out (mail, chat) | NHI5, ASI01, ASI02 |
+| NHI-AGENT-006 | AI client whose delegated consents let it read users' mail, files, chats, notes or meetings and send them out: by mail, in Teams, with Exchange Web Services or ActiveSync, or with a mailbox rule that forwards. Sharing a file and inviting someone to an event are not counted as sending | NHI5, ASI01, ASI02 |
 | NHI-AGENT-008 | AI client with delegated permissions that open mail, files or chats, change calendars or contacts, or carry the user's administrative rights, on Microsoft Graph, Exchange Online, SharePoint Online or Azure Resource Manager: it can keep acting for users while they are offline, also when `offline_access` is not in the consent | NHI7, ASI03 |
 | NHI-CHAIN-001 | attack chain across identities, from a door (a mail an AI agent reads, a GitHub Actions workflow, an issuer that imitates GitHub's, a vendor breach, a leaked secret) to tenant or Azure subscription takeover | NHI5 |
 | NHI-CHAIN-002 | the same, to data across the whole tenant | NHI5 |

@@ -30,6 +30,8 @@ SIGN_INS_UNUSABLE = "Last sign-in date not usable for"
 SIGN_INS_NAMELESS = "Sign-in rows without an application id"
 # A warning that is not about a missing read: what it names was never part of the scanned tenant
 OTHER_TENANTS = "Azure subscription(s) of other tenants left out of this scan"
+# Start of the warning about rows or values Microsoft returned in a shape that cannot be used, followed by the table (intake.py)
+UNUSABLE = "Answers not usable among the"
 # How the warnings of the collector start: the only trace of a missing read when the chain rules did not run
 _PARTIAL_WARNINGS = {
     "Azure RBAC not read for": "azure_role_assignments",
@@ -41,6 +43,17 @@ _PARTIAL_WARNINGS = {
     "Managed identity federated credentials not read": "mi_federated_credentials",
     SIGN_INS_UNUSABLE: "sign_ins",
     SIGN_INS_NAMELESS: "sign_ins",
+    f"{UNUSABLE} app registrations": "applications",
+    f"{UNUSABLE} service principals": "service_principals",
+    f"{UNUSABLE} delegated permission grants": "delegated_grants",
+    f"{UNUSABLE} Microsoft Graph application permissions": "graph_permissions",
+    f"{UNUSABLE} Exchange Online and SharePoint Online application permissions": "resource_permissions",
+    f"{UNUSABLE} Entra role assignments": "directory_roles",
+    f"{UNUSABLE} Entra role definitions": "directory_roles",
+    f"{UNUSABLE} Azure role assignments": "azure_role_assignments",
+    f"{UNUSABLE} federated credentials of app registrations": "app_federated_credentials",
+    f"{UNUSABLE} federated credentials of managed identities": "mi_federated_credentials",
+    f"{UNUSABLE} Azure OpenAI and AI Services accounts": "ai_accounts",
 }
 
 

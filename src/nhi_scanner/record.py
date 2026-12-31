@@ -209,6 +209,10 @@ def _accountable(obj: dict[str, Any], held_on: Optional[str]) -> Accountable:
     )
 
 
+def _left_out(snap: TenantSnapshot, read: str) -> str:
+    return " Some rows came in a shape that cannot be used: it may hold more." if read in snap.partial_reads else ""
+
+
 def _credentials(obj: dict[str, Any], held_on: str) -> list[Credential]:
     return [
         Credential(key_id=c["key_id"], kind=c["kind"], display_name=c["display_name"] or None,
@@ -601,7 +605,8 @@ def service_principal_record(
         perms = GraphPermissionsSection(
             **_read(snap, SRC_GRAPH_PERMISSIONS), items=index.graph_permissions.get(sp_id, []),
             note="Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are "
-                 "read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
+                 "read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read."
+                 + _left_out(snap, "graph_permissions"),
         )
     if snap.delegated_permission_grants is None:
         consents = DelegatedPermissionsSection(status=NOT_READ, note="Delegated permission grants could not be read.")
@@ -617,21 +622,22 @@ def service_principal_record(
                        "own access, which this scan does not evaluate.",
                        "Which administrator consented for every user is not in the grant: the audit trail names them only while the "
                        "log still has it." if for_all else None,
-                       missing),
+                       missing, _left_out(snap, "delegated_grants").strip()),
         )
     if snap.directory_role_assignments is None:
         roles = DirectoryRolesSection(status=NOT_READ, note="Entra directory role assignments could not be read.")
     else:
         roles = DirectoryRolesSection(
             **_read(snap, SRC_DIRECTORY_ROLES), items=index.directory_roles.get(sp_id, []),
-            note="Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
+            note="Direct assignments only: roles held through groups and PIM eligibility are not read yet."
+                 + _left_out(snap, "directory_roles"),
         )
     if snap.azure_role_assignments is None:
         azure = AzureRolesSection(status=NOT_READ, note="Azure RBAC was not scanned or could not be read.")
     else:
         azure = AzureRolesSection(
             **_read(snap, SRC_AZURE_RBAC), items=index.azure_roles.get(sp_id, []),
-            note="Some subscriptions could not be read: this identity may hold more roles there."
+            note="Some subscriptions, or some assignments, could not be read: this identity may hold more roles there."
                  if "azure_role_assignments" in snap.partial_reads else None)
 
     return IdentityRecord(

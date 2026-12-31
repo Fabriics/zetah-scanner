@@ -8,6 +8,7 @@ from typing import Optional
 
 from pydantic import BaseModel
 
+from .intake import usable
 from .inventory import build_inventory
 from .models import CONTRACT_VERSION, EntityType, FindingCategory, ScanMetadata, SecurityFinding, Severity, SummaryCounts, ZetahScanPayload
 from .commands import CONTROL
@@ -52,6 +53,7 @@ def run_scan(
     now: Optional[datetime] = None,
 ) -> ZetahScanPayload:
     now = now or datetime.now(timezone.utc)
+    snap = usable(snap)
     inv = build_inventory(snap)
     ctx = build_context(snap, inv, cfg or RuleConfig(), now)
     findings, evaluated = run_rules(ctx)

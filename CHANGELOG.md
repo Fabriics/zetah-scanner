@@ -67,6 +67,19 @@ every other permission, such as those that only read calendars, contacts or the 
   it the app stops for the whole tenant
 - on a disabled app the finding says that its tokens cannot be renewed until someone enables it
 
+**More ways to read and send.** `NHI-AGENT-006` knew a few permissions of Microsoft Graph. It now reads with the same permissions as
+`NHI-AGENT-008`, IMAP, Exchange, SharePoint, notebooks and meeting transcripts included, and counts as sending also SMTP,
+Exchange Web Services, ActiveSync, group conversations and `MailboxSettings.ReadWrite`, which cannot send but can create a rule that
+forwards mail. Expect new findings. Sharing a file or inviting someone to an event is not counted as sending.
+
+**A malformed answer no longer costs the scan.** One consent without its client, or one identity with a null `accountEnabled`, could
+stop the whole scan with an error. Every row Microsoft returns is now checked first:
+- a row without a field the scan cannot do without is left out, and a value of another type is treated as missing
+- both are said in a warning, with how many and in which fields, and that read counts as partial in the identity record, in the
+  attack chains and in the PDF: "nothing found" is not "nothing there"
+- an identity whose account status is not known counts as enabled, an owner without an id is still an owner, and an agent whose
+  sponsors cannot be read is not reported as orphaned
+
 **GitHub trusts.**
 - `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it
   (`https://token.actions.githubusercontent.com.example.net`) is now reported as what it is, a trust in someone else, high

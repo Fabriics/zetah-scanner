@@ -879,6 +879,8 @@ def not_read(ctx: r.RuleContext) -> list[str]:
     missing = {
         "agent_identities": False,  # never None: an unreadable list leaves agents out and is a partial read
         "owner_lists": False,  # the same: owners beyond the ones Graph returns with the object
+        # the same: rows that came in a shape that cannot be used. Without the permissions the rules do not run at all
+        "applications": False, "service_principals": False, "graph_permissions": False,
         "azure_role_assignments": snap.azure_role_assignments is None,
         "directory_roles": snap.directory_role_assignments is None,
         "app_federated_credentials": snap.app_federated_credentials is None,

@@ -1079,7 +1079,7 @@ class _Report:
             or (f.rule_id == "NHI-PERM-003" and f.severity is Severity.CRITICAL)
         }
         takeover_read = (self.permissions_known and self.roles_known and self.azure_known
-                         and "azure_role_assignments" not in self.partial)
+                         and not self.partial & {"azure_role_assignments", "graph_permissions", "directory_roles", "service_principals"})
         metrics = [
             (str(sc.total_entities), "Non-human identities"),
             (str(sc.orphaned_identities), "Orphaned (no owner)"),
@@ -1338,15 +1338,16 @@ class _Report:
             return not self.partial - {"ai_accounts", "sponsors", "sign_ins"}
         needs = {"azure": {"azure_role_assignments"}, "ai_accounts": {"ai_accounts"},
                  "federation": {"app_federated_credentials", "mi_federated_credentials"},
-                 "signin": {"sign_ins"}}.get(rule.requires or "", set())
+                 "signin": {"sign_ins"}, "graph_permissions": {"graph_permissions"}, "directory_roles": {"directory_roles"},
+                 "delegated_grants": {"delegated_grants"}}.get(rule.requires or "", set())
         if rule.rule_id == VENDOR_RULE:
-            needs = {"resource_permissions"}
+            needs = {"resource_permissions", "graph_permissions"}
         elif rule.category in (FindingCategory.AI_AGENT_GOVERNANCE, FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS,
                                FindingCategory.AZURE_RBAC_PRIVILEGE):  # agents hold permissions and roles too
             needs = needs | {"agent_identities"}
         if rule.rule_id == "NHI-AGENT-001":
             needs = needs | {"sponsors"}
-        return not self.partial & needs
+        return not self.partial & (needs | {"applications", "service_principals"})
 
     def owner_cell(self, e: NHIEntity, width: float) -> str:
         if e.is_orphaned:
@@ -1633,13 +1634,13 @@ class _Report:
              self.para(ok, "cell")],
             [self.para("Microsoft Graph: permissions", "cellb"),
              self.para("Application permissions on Microsoft Graph", "cell"),
-             self.para(ok if self.permissions_known else ko, "cell")],
+             self.para(ko if not self.permissions_known else "Partly read" if "graph_permissions" in self.partial else ok, "cell")],
             [self.para("Microsoft Graph: consents", "cellb"),
              self.para("Delegated permissions consented to client apps, for all users or per user", "cell"),
-             self.para(ok if self.consents_known else ko, "cell")],
+             self.para(ko if not self.consents_known else "Partly read" if "delegated_grants" in self.partial else ok, "cell")],
             [self.para("Microsoft Graph: roles", "cellb"),
              self.para("Entra directory role assignments, directly to service principals", "cell"),
-             self.para(ok if self.roles_known else ko, "cell")],
+             self.para(ko if not self.roles_known else "Partly read" if "directory_roles" in self.partial else ok, "cell")],
             [self.para("Microsoft Graph: sign-in activity", "cellb"),
              self.para("Last sign-in per service principal (servicePrincipalSignInActivities; requires "
                        "AuditLog.Read.All and Entra ID P1)", "cell"),

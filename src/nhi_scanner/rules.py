@@ -149,11 +149,12 @@ _SCOPE_NAMES = {n.lower(): n for n in DELEGATED_READ_SCOPES | DELEGATED_ACTION_S
 # the whole name, whether it hands over content or the user's power over the tenant, the severity, and the words for it.
 # Names from Microsoft Graph's permissions reference; the first pattern that matches wins. Permissions limited to what a
 # user picks, to the app's own folder or to basic properties are left out by the patterns, and listed as not judged.
+_SEND_MAIL, _MAIL_RULES, _WRITE_TEAMS = "send mail in their name", "change their mailbox rules, forwarding included", "write in Teams in their name"
 _MAIL_SCOPES = (
     (r"(Mail|Mail-Advanced)\.(Read|ReadWrite)(\.Shared)?|MailboxItem\.(Read|ReadWrite|Export|ImportExport)"
      r"|(IMAP|POP|EWS|EAS)\.AccessAsUser\.All|full_access_as_user", "user_data", Severity.HIGH, "read their mail"),
-    (r"Mail\.Send(\.Shared)?|SMTP\.Send", "user_data", Severity.HIGH, "send mail in their name"),
-    (r"MailboxSettings\.ReadWrite", "user_data", Severity.HIGH, "change their mailbox rules, forwarding included"),
+    (r"Mail\.Send(\.Shared)?|SMTP\.Send", "user_data", Severity.HIGH, _SEND_MAIL),
+    (r"MailboxSettings\.ReadWrite", "user_data", Severity.HIGH, _MAIL_RULES),
     (r"Calendars\.(Read|ReadWrite)(\.Shared|\.All)?", "user_data", Severity.MEDIUM, "read their calendars"),
     (r"Contacts\.(Read|ReadWrite)(\.Shared|\.All)?", "user_data", Severity.MEDIUM, "read their contacts"),
 )
@@ -163,7 +164,7 @@ _CONSENT_REACH: dict[str, tuple[tuple[str, str, Severity, str], ...]] = {
         (r"Files\.(Read|ReadWrite)(\.All)?|Sites\.(Read|ReadWrite|Manage|FullControl)\.All", "user_data", Severity.HIGH,
          "open the files and sites they can open"),
         (r"(Chat|ChatMessage|ChannelMessage)\.(Read|ReadWrite)(\.All)?", "user_data", Severity.HIGH, "read their Teams messages"),
-        (r"(ChatMessage|ChannelMessage)\.(Send|Edit)", "user_data", Severity.HIGH, "write in Teams in their name"),
+        (r"(ChatMessage|ChannelMessage)\.(Send|Edit)", "user_data", Severity.HIGH, _WRITE_TEAMS),
         (r"(OnlineMeetingTranscript|OnlineMeetingRecording|OnlineMeetingAiInsight|CallTranscripts|CallRecordings|CallAiInsights)"
          r"\.Read\.All", "user_data", Severity.HIGH, "read what was said in their meetings"),
         (r"OnlineMeetingArtifact\.Read\.All", "user_data", Severity.MEDIUM, "read who attended their meetings"),
@@ -205,6 +206,18 @@ _REACHES_FAR, _ADMIN_POWER = (re.compile("|".join(
     ("" if app_id == MS_GRAPH_APP_ID else re.escape(_CONSENT_APIS[app_id] + " ")) + f"(?:{pattern})"
     for app_id, reach in _CONSENT_REACH.items() for pattern, impact, sev, _ in reach if sev is Severity.HIGH and impact in impacts),
     re.IGNORECASE) for impacts in (("user_data", "user_power"), ("user_power",)))
+# NHI-AGENT-006, by the same names: those of the table that let an app read content, and those that let it send content out. Exchange
+# Web Services and ActiveSync give the whole mailbox, sending included; IMAP and POP only read. MailboxSettings.ReadWrite cannot send,
+# but a rule it creates forwards what arrives. Sharing a file or inviting someone to an event is not counted as sending.
+_READS_CONTENT = re.compile("|".join(
+    ("" if app_id == MS_GRAPH_APP_ID else re.escape(_CONSENT_APIS[app_id] + " ")) + f"(?:{pattern})"
+    for app_id, reach in _CONSENT_REACH.items() for pattern, impact, sev, why in reach
+    if sev is Severity.HIGH and impact == "user_data" and why not in (_SEND_MAIL, _MAIL_RULES, _WRITE_TEAMS))
+    + "|" + re.escape(_CONSENT_APIS[SHAREPOINT_ONLINE_APP_ID]) + r" AllSites\.FullControl", re.IGNORECASE)
+_SENDS_CONTENT = re.compile(
+    f"({re.escape(_CONSENT_APIS[EXCHANGE_ONLINE_APP_ID])} )?"
+    r"(Mail\.Send(\.Shared)?|SMTP\.Send|MailboxSettings\.ReadWrite|(EWS|EAS)\.AccessAsUser\.All|full_access_as_user)"
+    r"|Chat\.ReadWrite|(ChatMessage|ChannelMessage)\.Send|Group-Conversation\.ReadWrite\.All", re.IGNORECASE)
 _SCOPE_WRITES = re.compile(r"write|send|edit|update|creds|enable|manage|fullcontrol|accessasuser|full_access|import|user_impersonation|privileged", re.IGNORECASE)
 _ONLY_SIGN_IN = {s.lower() for s in SIGN_IN_SCOPES}  # not worth a line
 _FEW_USERS = 100  # an app only so many users can sign in to, assigned one by one, is one level lower
@@ -1906,6 +1919,16 @@ def _opens_data(scope: str) -> bool:
     return scope in DELEGATED_READ_SCOPES or scope in DELEGATED_ACTION_SCOPES or bool(_REACHES_FAR.fullmatch(scope))
 
 
+@lru_cache(maxsize=None)
+def _reads(scope: str) -> bool:
+    return bool(_READS_CONTENT.fullmatch(scope))
+
+
+@lru_cache(maxsize=None)
+def _sends(scope: str) -> bool:
+    return bool(_SENDS_CONTENT.fullmatch(scope))
+
+
 def _api_of(ctx: RuleContext) -> dict[Any, tuple[Any, Any]]:
     if "api_of" not in ctx.cache:
         ctx.cache["api_of"] = {sp["id"]: (sp.get("appId"), sp.get("displayName")) for sp in ctx.snap.service_principals}
@@ -2057,12 +2080,13 @@ def _consent_evidence(path: _ConsentPath, **extra: Any) -> dict[str, Any]:
 def agent_delegated_exfiltration_path(ctx: RuleContext) -> list[SecurityFinding]:
     out = []
     for entity in _agents(ctx):
-        path = _consent_path(ctx, entity, lambda s: bool(s & DELEGATED_READ_SCOPES and s & DELEGATED_EGRESS_SCOPES),
-                             (DELEGATED_READ_SCOPES | DELEGATED_EGRESS_SCOPES).__contains__)
+        path = _consent_path(ctx, entity, lambda s: any(map(_reads, s)) and any(map(_sends, s)), lambda s: _reads(s) or _sends(s))
         if not path:
             continue
-        reads = sorted(path.scopes & DELEGATED_READ_SCOPES)
-        egress = sorted(path.scopes & DELEGATED_EGRESS_SCOPES)
+        reads = sorted(filter(_reads, path.scopes))
+        egress = sorted(filter(_sends, path.scopes))
+        # the one to tell the attack with: a permission that sends by itself, when there is one
+        out_by = next((s for s in egress if "MailboxSettings" not in s), None)
         external = entity.raw_metadata.get("is_external_app") is True
         admins = _admins(ctx, path)
         severity = Severity.HIGH if path.all_users else Severity.MEDIUM
@@ -2077,7 +2101,8 @@ def agent_delegated_exfiltration_path(ctx: RuleContext) -> list[SecurityFinding]
             ),
             attack_path_context=(
                 "Indirect prompt injection: a mail or document with hidden instructions reaches the agent while it "
-                f"acts for a user; it reads that user's data via {reads[0]} and sends it out via {egress[0]}. Each "
+                f"acts for a user; it reads that user's data via {reads[0]} and sends it out via "
+                + (out_by or f"{egress[0]}, with a rule that forwards the mail the user receives") + ". Each "
                 "consenting user is one such path, limited to what that user can access."
                 + (" The app is published by another organization, so the data also passes through a third party."
                    if external else "")
