@@ -1912,13 +1912,13 @@ def _api_of(ctx: RuleContext) -> dict[Any, tuple[Any, Any]]:
     return ctx.cache["api_of"]
 
 
-def _one_spelling(ctx: RuleContext) -> dict[tuple[Any, str], str]:
-    """Entra keeps the case a permission was asked with: written in two ways it is still one. Capitals sort first."""
+def _one_spelling(ctx: RuleContext) -> dict[tuple[Any, Any, str], str]:
+    """A permission that the consents of one app write with different capitals is still one. Capitals sort first."""
     if "spelling" not in ctx.cache:
-        out: dict[tuple[Any, str], str] = {}
+        out: dict[tuple[Any, Any, str], str] = {}
         for g in ctx.snap.delegated_permission_grants or []:
             for scope in (g.get("scope") or "").split():
-                key = (g.get("resourceId"), scope.lower())
+                key = (g.get("clientId"), g.get("resourceId"), scope.lower())
                 out[key] = min(scope, out.get(key, scope))
         ctx.cache["spelling"] = out
     return ctx.cache["spelling"]
@@ -1932,7 +1932,7 @@ def _consent_scopes(ctx: RuleContext, grants: list[dict[str, Any]]) -> set[str]:
         app_id = _api_of(ctx).get(g.get("resourceId"), (None, None))[0]
         for scope in (g.get("scope") or "").split():
             low = scope.lower()
-            scope = spelling[g.get("resourceId"), low]
+            scope = spelling[g.get("clientId"), g.get("resourceId"), low]
             if low == "offline_access":
                 out.add("offline_access")
             elif app_id == MS_GRAPH_APP_ID:
@@ -2013,6 +2013,7 @@ def _who(path: _ConsentPath) -> str:
 
 
 def _revoke_grants(entity: NHIEntity, grants: list[dict[str, Any]]) -> str:
+    read = f"az rest --url {GRAPH_API}/servicePrincipals/{entity.entity_id}/oauth2PermissionGrants"  # no quotes: quiet() changes them
     nameless = sum(1 for g in grants if not g.get("id"))
     grants = [g for g in grants if g.get("id")]
     # a consent for every user is commented out: without it the app stops for the whole tenant
@@ -2023,12 +2024,10 @@ def _revoke_grants(entity: NHIEntity, grants: list[dict[str, Any]]) -> str:
         for g in grants[:_LISTED]
     ]
     if nameless:
-        lines.append(f"# {nameless} more came without an id: read them again with az rest --url "
-                     f"'{GRAPH_API}/oauth2PermissionGrants?$filter=clientId eq %27{entity.entity_id}%27'")
+        lines.append(f"# {nameless} more came without an id: read them again with {read}")
     if len(grants) > _LISTED:
         lines.append(
-            f"# ...and {len(grants) - _LISTED} more. List them: az rest --url "
-            f"'{GRAPH_API}/oauth2PermissionGrants?$filter=clientId eq %27{entity.entity_id}%27'"
+            f"# ...and {len(grants) - _LISTED} more. List them: {read}"
         )
     lines += [
         *_ISSUED_TOKENS,

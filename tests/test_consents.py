@@ -162,6 +162,25 @@ def test_a_permission_written_in_two_ways_is_one(api, name, told):
         assert "the others" not in f.description
 
 
+def test_the_spelling_of_another_app_changes_nothing_here():
+    f = findings(scan_with(lambda s: grant(s, "Nimbus AI Assistant", "IMAP.AccessAsUser.All", user="u-1"),
+                           lambda s: grant(s, "Helpdesk Assistant", "IMAP.ACCESSASUSER.ALL", user="u-1")), "NHI-AGENT-008")
+    assert f["Nimbus AI Assistant"].evidence["scopes"] == ["IMAP.AccessAsUser.All"]
+    assert f["Helpdesk Assistant"].evidence["scopes"] == ["IMAP.ACCESSASUSER.ALL"]
+
+
+@pytest.mark.parametrize("without_id", [True, False])
+def test_the_read_of_the_consents_can_be_copied_as_it_is(without_id):
+    snap = build_demo_snapshot(NOW)
+    many = [grant(snap, "Nimbus AI Assistant", "Mail.Read", user=f"u-{n}", gid=f"g{n:03}") for n in range(1 if without_id else 60)]
+    if without_id:
+        many[0]["id"] = None
+    snap.delegated_permission_grants = many
+    said = findings(run_scan(snap, now=NOW), "NHI-AGENT-008")["Nimbus AI Assistant"].remediation_cli
+    url = f"https://graph.microsoft.com/v1.0/servicePrincipals/{sp_id(snap, 'Nimbus AI Assistant')}/oauth2PermissionGrants"
+    assert [line.split("az rest --url ")[1] for line in said.splitlines() if "az rest --url " in line] == [url]
+
+
 def test_the_evidence_says_which_permissions_are_for_every_user():
     p = scan_with(lambda s: grant(s, "Nimbus AI Assistant", "openid offline_access Mail.Read"),
                   lambda s: grant(s, "Nimbus AI Assistant", "Mail.Send Files.Read", user="u-1"))
