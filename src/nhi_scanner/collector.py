@@ -645,11 +645,12 @@ def collect(
     if msgraph:
         try:
             full = graph.get(f"/v1.0/servicePrincipals/{_seg(msgraph.get('id'))}", {"$select": "appRoles"})
-            graph_roles = _role_names(full)
+            offered = _offered(full)
             graph_assignments = [
                 a for a in graph.paged_large(f"/v1.0/servicePrincipals/{_seg(msgraph.get('id'))}/appRoleAssignedTo")
-                if a.get("principalType", "ServicePrincipal") == "ServicePrincipal"
+                if a.get("principalType") not in _PEOPLE
             ]
+            graph_roles = _role_names(check.lists(intake.GRAPH_OFFERED, {None: _that_matter(offered, graph_assignments)})[None])
             read_at[SRC_GRAPH_PERMISSIONS] = _now()
         except CollectionError as exc:
             graph_assignments = None
@@ -663,6 +664,7 @@ def collect(
     progress("Exchange Online and SharePoint Online application permissions")
     resource_assignments: dict[str, Optional[list[dict[str, Any]]]] = {}
     resource_roles: dict[str, dict[str, str]] = {}
+    resource_offered: dict[str, Optional[list[Any]]] = {}
     for app_id, name in RESOURCE_APIS.items():
         resource = next((sp for sp in sps if sp.get("appId") == app_id), None)
         if resource is None:
@@ -670,14 +672,16 @@ def collect(
             continue
         try:
             full = graph.get(f"/v1.0/servicePrincipals/{_seg(resource.get('id'))}", {"$select": "appRoles"})
-            resource_roles[app_id] = _role_names(full)
+            offered = _offered(full)
             resource_assignments[app_id] = [
                 a for a in graph.paged_large(f"/v1.0/servicePrincipals/{_seg(resource.get('id'))}/appRoleAssignedTo")
-                if a.get("principalType", "ServicePrincipal") == "ServicePrincipal"
+                if a.get("principalType") not in _PEOPLE
             ]
+            resource_offered[app_id] = _that_matter(offered, resource_assignments[app_id])
         except CollectionError as exc:
             resource_assignments[app_id] = None
             warnings.append(f"{name} application permissions not read (needs Application.Read.All). [{exc}]")
+    resource_roles.update({k: _role_names(v) for k, v in check.lists(intake.RESOURCE_OFFERED, resource_offered).items()})
     if any(v is not None for v in resource_assignments.values()):
         read_at[SRC_RESOURCE_PERMISSIONS] = _now()
 
@@ -863,13 +867,27 @@ def collect(
     )
 
 
-def _role_names(api: dict[str, Any]) -> dict[str, str]:
-    """appRoleId -> permission, of the application permissions an API offers. One without a name is told by its id."""
-    roles = api.get("appRoles", [])
+_PEOPLE = ("User", "Group")  # who else can hold a permission of an API. Any other type, or none, may be an identity: it is kept
+
+
+def _offered(api: dict[str, Any]) -> list[Any]:
+    """The application permissions an API offers."""
+    roles = api.get("appRoles")
     if not isinstance(roles, list):
         raise CollectionError("the permissions of the API are not a list")
-    return {r["id"]: r["value"] for r in roles if isinstance(r, dict) and isinstance(r.get("id"), str)
-            and isinstance(r.get("value"), str) and r["value"]}
+    return roles
+
+
+def _that_matter(offered: list[Any], assignments: Optional[list[dict[str, Any]]]) -> list[Any]:
+    """Without those that have an id, no name and nobody who holds them: nothing is lost with them."""
+    held = [a.get("appRoleId") for a in assignments or []]
+    used = {h for h in held if isinstance(h, str)}
+    return [r for r in offered if not isinstance(r, dict) or r.get("value") or not isinstance(r.get("id"), str) or r["id"] in used]
+
+
+def _role_names(offered: Optional[list[dict[str, Any]]]) -> dict[str, str]:
+    """appRoleId -> permission. One without a name is told by its id."""
+    return {r["id"]: r["value"] for r in offered or []}
 
 
 def _read_directory(
@@ -1063,16 +1081,17 @@ def _collect_mi_federation(
     """Federated credentials of every user-assigned managed identity, keyed by its service principal id."""
     out: dict[str, list[dict[str, Any]]] = {}
     unreadable = 0
-    for sub in subs:
+    found: dict[Any, Optional[list[Any]]] = {}
+    for n, sub in enumerate(subs):
         try:
             sub_id = _seg(sub.get("subscriptionId"))
-            identities = list(arm.paged(
+            identities = found[n] = list(arm.paged(
                 f"/subscriptions/{sub_id}/providers/Microsoft.ManagedIdentity/userAssignedIdentities",
                 {"api-version": MANAGED_IDENTITY_API}))
             for mi in identities:
                 principal = _part(mi, "properties").get("principalId")
-                if not isinstance(principal, str) or not principal:
-                    continue
+                if not isinstance(principal, str) or not principal.strip() or not isinstance(mi.get("id"), str) or not mi["id"].strip():
+                    continue  # told below
                 out[principal] = [
                     {"id": f.get("id") or f.get("name"), "name": f.get("name"), "identity_id": mi.get("id"),
                      "issuer": _part(f, "properties").get("issuer"),
@@ -1087,6 +1106,8 @@ def _collect_mi_federation(
             warnings.append(f"Managed identity federated credentials not read for subscription {sub['subscriptionId']}. [{exc}]")
     if unreadable == len(subs):
         raise CollectionError("no subscription could be read")
+    intake.Intake(warnings, partial).lists(intake.MANAGED_IDENTITIES, {
+        n: [{"id": mi.get("id"), "principalId": _part(mi, "properties").get("principalId")} for mi in rows or []] for n, rows in found.items()})
     return out
 
 
@@ -1104,13 +1125,14 @@ def _collect_ai_accounts(arm: _Http, subs: list[dict[str, Any]], warnings: list[
             warnings.append(f"AI accounts not read for subscription {sub['subscriptionId']}. [{exc}]")
             continue
         for a in accounts:
-            if a.get("kind") not in tuple(AI_KINDS):  # a tuple: the kind can be of any type
-                continue
+            if isinstance(a.get("kind"), str) and a["kind"].strip() and a["kind"] not in AI_KINDS:
+                continue  # one without a kind stays: the check of the table leaves it out and says so
             props = _part(a, "properties")
             out.append({
                 "id": a.get("id"), "name": a.get("name") or str(a.get("id")).rsplit("/", 1)[-1], "kind": a.get("kind"),
                 "location": a.get("location"), "endpoint": props.get("endpoint"), "sku": _part(a, "sku").get("name"),
-                "disable_local_auth": props.get("disableLocalAuth") is True,
+                # Azure leaves it out, or null, where nobody turned the keys off
+                "disable_local_auth": False if props.get("disableLocalAuth") is None else props["disableLocalAuth"],
                 "public_network_access": props.get("publicNetworkAccess"),
                 "network_default_action": _part(props, "networkAcls").get("defaultAction"),
             })
@@ -1126,14 +1148,13 @@ def _collect_azure_rbac(
     its id in ``refused``."""
     out: dict[str, dict[str, Any]] = {}
     unreadable = 0
-    for sub in subs:
+    definitions: dict[Any, Optional[list[Any]]] = {}
+    for n, sub in enumerate(subs):
         base = f"/subscriptions/{_seg(sub.get('subscriptionId'))}/providers/Microsoft.Authorization"
         try:
-            role_names = {
-                d["name"]: _part(d, "properties")["roleName"]
-                for d in arm.paged(f"{base}/roleDefinitions", {"api-version": "2022-04-01"})
-                if isinstance(d.get("name"), str) and isinstance(_part(d, "properties").get("roleName"), str)
-            }
+            definitions[n] = [{"name": d.get("name"), "roleName": _part(d, "properties").get("roleName")}
+                              for d in arm.paged(f"{base}/roleDefinitions", {"api-version": "2022-04-01"})]
+            role_names = {d["name"]: d["roleName"] for d in definitions[n] or [] if not intake.AZURE_DEFINITIONS.shape.missing(d)}
             assignments = list(arm.paged(f"{base}/roleAssignments", {"api-version": "2022-04-01"}))
         except CollectionError as exc:
             unreadable += 1
@@ -1144,7 +1165,7 @@ def _collect_azure_rbac(
         for ra in assignments:
             props = _part(ra, "properties")
             # without a type it may be of a service principal: the check of the table says so if it cannot be used
-            if props.get("principalType", "ServicePrincipal") != "ServicePrincipal":
+            if props.get("principalType") in (*_PEOPLE, "ForeignGroup", "Device"):
                 continue
             definition = props.get("roleDefinitionId")
             def_guid = definition.rsplit("/", 1)[-1] if isinstance(definition, str) else None
@@ -1159,4 +1180,6 @@ def _collect_azure_rbac(
             }
     if unreadable == len(subs):
         raise CollectionError("no subscription could be read")
+    # an assignment of a role without a name has only its id: whether it is Owner cannot be told
+    intake.Intake(warnings, partial).lists(intake.AZURE_DEFINITIONS, definitions)
     return list(out.values())

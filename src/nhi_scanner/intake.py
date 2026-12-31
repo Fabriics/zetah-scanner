@@ -1,8 +1,9 @@
 """What Microsoft answered, checked before anything reads it: one malformed row must not cost the whole scan.
 
-A row without a field the scan cannot do without is left out, and a value of another type is treated as missing. Neither
-happens in silence: each table with something wrong gets a warning that says how much and in which fields, and counts as
-read in part, so that "nothing found" is not taken for "nothing there".
+A row without a field the scan cannot do without is left out, and a value of another type is treated as missing. So is an
+empty value where Microsoft always writes one and a rule depends on it. None of this happens in silence: each table with
+something wrong gets a warning that says how much and in which fields, and counts as read in part, so that "nothing found"
+is not taken for "nothing there".
 """
 
 from __future__ import annotations
@@ -22,7 +23,13 @@ _Read = Callable[[Any], tuple[Any, int]]
 
 
 def _text(v: Any) -> tuple[Any, int]:
-    return (v, 0) if v is None or isinstance(v, str) else (_GONE, 1)
+    return (v, 0) if v is None or v == "" or isinstance(v, str) and v.strip() else (_GONE, 1)
+
+
+def _words(v: Any) -> tuple[Any, int]:
+    """A name or a note, which somebody of the tenant or the publisher of an app chose. One of spaces alone is what they wrote, not a
+    failed read: it counts as no name, and nobody can mark the whole scan as partial with it."""
+    return (_GONE, 0) if isinstance(v, str) and v and not v.strip() else _text(v)
 
 
 def _type_name(v: Any) -> tuple[Any, int]:
@@ -36,7 +43,7 @@ def _flag(v: Any) -> tuple[Any, int]:
 
 def _date(v: Any) -> tuple[Any, int]:
     """Without its end a credential counts as valid, and nobody would know that the end was there and could not be read."""
-    return (v, 0) if v in (None, "") or parse_graph_datetime(v) else (_GONE, 1)
+    return (v, 0) if v is None or parse_graph_datetime(v) else (_GONE, 1)
 
 
 def _object(v: Any) -> tuple[Any, int]:
@@ -52,15 +59,25 @@ def _texts(v: Any) -> tuple[Any, int]:
     return (v, 0) if len(kept) == len(v) else (kept, len(v) - len(kept))
 
 
+def _names(v: Any) -> tuple[Any, int]:
+    """The alternative names of a managed identity: an empty one says nothing, and nobody but Azure writes them."""
+    kept, bad = _texts(v)
+    named = [x for x in kept if x.strip()] if isinstance(kept, list) else kept
+    return (kept, bad) if named == kept else (named, bad + len(kept) - len(named))
+
+
 @dataclass(frozen=True)
 class Shape:
     needs: tuple[str, ...]  # texts that cannot be empty: without one of them the row says nothing that can be used
     fields: dict[str, _Read] = field(default_factory=dict)
     whole: Callable[[dict[str, Any]], Optional[str]] = lambda _row: None  # the field that makes the row unusable, if any
+    # the fields Microsoft always fills in this row, and whose absence would hide something: without them the row stays, and it is said
+    expected: Callable[[dict[str, Any]], tuple[str, ...]] = lambda _row: ()
 
     def read(self, row: Any, wrong: Counter[str]) -> Optional[dict[str, Any]]:
         """The row, a corrected copy of it, or None when it cannot be used; ``wrong`` counts the values it lost."""
         out = row
+        told = set()
         for name, read in self.fields.items():
             if name not in row:
                 continue
@@ -75,6 +92,10 @@ class Shape:
                 out[name] = value
             if bad:
                 wrong[name] += bad
+                told.add(name)
+        for name in self.expected(out):
+            if name not in told and row.get(name) in (None, ""):
+                wrong[name] += 1
         return out
 
     def missing(self, row: Any) -> Optional[str]:
@@ -99,14 +120,19 @@ def _rows(shape: Shape) -> _Read:
     return read
 
 
-_PERSON = Shape(("id",), {"@odata.type": _type_name, "userPrincipalName": _text, "displayName": _text})
+_PERSON = Shape(("id",), {"@odata.type": _type_name, "userPrincipalName": _text, "displayName": _words})
 
 
 def _owners(v: Any) -> tuple[Any, int]:
     kept, bad = _rows(_PERSON)(v)
     if kept is _GONE:
         return [{"id": UNNAMED_OWNER}], bad
-    return (kept + [{"id": UNNAMED_OWNER}], bad) if kept is not None and len(kept) < len(v) else (kept, bad)
+    if kept is None or len(kept) == len(v):
+        return kept, bad
+    # with its type, when there is one: an agent owned only by an application is nobody's
+    lost = [r.get("@odata.type") if isinstance(r, dict) else None for r in v if _PERSON.missing(r)]
+    kinds = {k if isinstance(k, str) else None for k in lost}
+    return kept + [{"id": UNNAMED_OWNER, **({"@odata.type": k} if k else {})} for k in sorted(kinds, key=str)], bad
 
 
 def _sponsors(v: Any) -> tuple[Any, int]:
@@ -122,10 +148,11 @@ def _publisher(v: Any) -> tuple[Any, int]:
 
 
 _CREDENTIALS = _rows(Shape((), {
-    "keyId": _text, "displayName": _text, "startDateTime": _date, "endDateTime": _date}))
+    "keyId": _text, "displayName": _words, "startDateTime": _date, "endDateTime": _date},
+    expected=lambda _c: ("startDateTime", "endDateTime")))
 _COMMON: dict[str, _Read] = {
-    "displayName": _text, "tags": _texts, "passwordCredentials": _CREDENTIALS, "keyCredentials": _CREDENTIALS,
-    "owners": _owners, "description": _text, "notes": _text}
+    "displayName": _words, "tags": _texts, "passwordCredentials": _CREDENTIALS, "keyCredentials": _CREDENTIALS,
+    "owners": _owners, "description": _words, "notes": _words}
 
 
 @dataclass(frozen=True)
@@ -136,11 +163,23 @@ class Table:
 
 
 APPLICATIONS = Table("app registrations", "applications", Shape(("id", "appId"), {
-    **_COMMON, "createdDateTime": _date, "publisherDomain": _text, "signInAudience": _text, "servicePrincipalLockConfiguration": _object}))
+    **_COMMON, "createdDateTime": _date, "publisherDomain": _text, "signInAudience": _text, "servicePrincipalLockConfiguration": _object},
+    expected=lambda _a: ("displayName", "signInAudience", "passwordCredentials", "keyCredentials")))
+
+
+def _filled(sp: dict[str, Any]) -> tuple[str, ...]:
+    """Of a service principal. Managed identities have no owner organization, applications no alternative names."""
+    if sp.get("@odata.type") == "#microsoft.graph.agentIdentity":  # another read, with fewer fields
+        return "displayName", "appId", "accountEnabled"
+    own = {"Application": ("appOwnerOrganizationId",), "ManagedIdentity": ("alternativeNames",)}.get(sp.get("servicePrincipalType") or "", ())
+    return "displayName", "appId", "servicePrincipalType", "accountEnabled", "passwordCredentials", "keyCredentials", *own
+
+
 SERVICE_PRINCIPALS = Table("service principals", "service_principals", Shape(("id",), {
     **_COMMON, "@odata.type": _type_name, "appId": _text, "servicePrincipalType": _text, "accountEnabled": _flag,
-    "appOwnerOrganizationId": _text, "verifiedPublisher": _publisher, "alternativeNames": _texts,
-    "preferredSingleSignOnMode": _text, "agentIdentityBlueprintId": _text, "sponsors": _sponsors}))
+    "appOwnerOrganizationId": _text, "verifiedPublisher": _publisher, "alternativeNames": _names,
+    "preferredSingleSignOnMode": _text, "agentIdentityBlueprintId": _text, "sponsors": _sponsors},
+    expected=_filled))
 
 
 def _nobody(grant: dict[str, Any]) -> Optional[str]:
@@ -150,24 +189,31 @@ def _nobody(grant: dict[str, Any]) -> Optional[str]:
 
 
 GRANTS = Table("delegated permission grants", "delegated_grants", Shape(
-    ("clientId", "resourceId"), {"id": _text, "scope": _text}, _nobody))
-_APP_ROLE = Shape(("id", "principalId", "appRoleId"))
+    ("clientId", "resourceId"), {"id": _text, "scope": _text}, _nobody,
+    expected=lambda g: () if g.get("scope") == "" else ("scope",)))  # an empty text is a consent to nothing
+_APP_ROLE = Shape(("id", "principalId", "appRoleId"), {"principalType": _text})
+_OFFERED = Shape(("id", "value"))
+GRAPH_OFFERED = Table("permissions Microsoft Graph offers", "graph_permissions", _OFFERED)
+RESOURCE_OFFERED = Table("permissions Exchange Online and SharePoint Online offer", "resource_permissions", _OFFERED)
 GRAPH_PERMISSIONS = Table("Microsoft Graph application permissions", "graph_permissions", _APP_ROLE)
 RESOURCE_PERMISSIONS = Table("Exchange Online and SharePoint Online application permissions", "resource_permissions", _APP_ROLE)
 DIRECTORY_ROLES = Table("Entra role assignments", "directory_roles", Shape(
     ("id", "principalId", "roleDefinitionId"), {"directoryScopeId": _text}))
-ROLE_DEFINITIONS = Table("Entra role definitions", "directory_roles", Shape(("id",), {"displayName": _text, "templateId": _text}))
+ROLE_DEFINITIONS = Table("Entra role definitions", "directory_roles", Shape(("id",), {"displayName": _words, "templateId": _text}))
 AZURE_ROLES = Table("Azure role assignments", "azure_role_assignments", Shape(
     ("id", "principalId", "roleName", "scope"), {"condition": _text}))
-_FEDERATED = Shape((), {"id": _text, "name": _text, "issuer": _text, "subject": _text, "audiences": _texts, "identity_id": _text})
+AZURE_DEFINITIONS = Table("Azure role definitions", "azure_role_assignments", Shape(("name", "roleName")))
+_FEDERATED = Shape((), {"id": _text, "name": _words, "issuer": _text, "subject": _text, "audiences": _texts, "identity_id": _text},
+                   expected=lambda _f: ("issuer",))  # without a subject it is a flexible one: the rules say so
+MANAGED_IDENTITIES = Table("user-assigned managed identities", "mi_federated_credentials", Shape(("id", "principalId")))
 APP_FEDERATION = Table("federated credentials of app registrations", "app_federated_credentials", _FEDERATED)
 MI_FEDERATION = Table("federated credentials of managed identities", "mi_federated_credentials", _FEDERATED)
-AI_ACCOUNTS = Table("Azure OpenAI and AI Services accounts", "ai_accounts", Shape(("id", "name"), {
-    "kind": _text, "location": _text, "endpoint": _text, "sku": _text, "disable_local_auth": _flag,
+AI_ACCOUNTS = Table("Azure OpenAI and AI Services accounts", "ai_accounts", Shape(("id", "name", "kind"), {
+    "location": _text, "endpoint": _text, "sku": _text, "disable_local_auth": _flag,
     "public_network_access": _text, "network_default_action": _text}))
 TABLES = (APPLICATIONS, SERVICE_PRINCIPALS, GRANTS, GRAPH_PERMISSIONS, RESOURCE_PERMISSIONS, DIRECTORY_ROLES,
-          ROLE_DEFINITIONS, AZURE_ROLES,
-          APP_FEDERATION, MI_FEDERATION, AI_ACCOUNTS)
+          ROLE_DEFINITIONS, AZURE_ROLES, APP_FEDERATION, MI_FEDERATION, AI_ACCOUNTS, GRAPH_OFFERED, RESOURCE_OFFERED,
+          AZURE_DEFINITIONS, MANAGED_IDENTITIES)
 
 
 def _named(fields: Counter[str]) -> str:
@@ -177,15 +223,18 @@ def _named(fields: Counter[str]) -> str:
 class Intake:
     """Checks tables, and writes what was wrong with them into ``warnings`` and ``partial``, once for each table."""
 
-    def __init__(self, warnings: list[str], partial: set[str]):
-        self.warnings, self.partial = warnings, partial
+    def __init__(self, warnings: list[str], partial: set[str], told: tuple[str, ...] = ()):
+        """``told``: warnings already written about the same rows, by an earlier check."""
+        self.warnings, self.partial, self.told = warnings, partial, told
 
     def _tell(self, table: Table, dropped: Counter[str], wrong: Counter[str]) -> None:
         said = [f"{sum(dropped.values())} row(s) left out ({_named(dropped)})"] if dropped else []
         said += [f"{sum(wrong.values())} value(s) treated as missing ({_named(wrong)})"] if wrong else []
         if said:
             self.partial.add(table.read)
-            self.warnings.append(f"{UNUSABLE} {table.name}: {', '.join(said)}.")
+            start = f"{UNUSABLE} {table.name}: "
+            if not any(w.startswith(start) for w in self.told):
+                self.warnings.append(f"{start}{', '.join(said)}.")
 
     def lists(self, table: Table, groups: dict[Any, Optional[list[Any]]]) -> dict[Any, Optional[list[dict[str, Any]]]]:
         """Several lists of the same table, told in one warning. A list that was not read stays so."""
@@ -211,10 +260,9 @@ class Intake:
 
 
 def usable(snap: TenantSnapshot) -> TenantSnapshot:
-    """The snapshot the engine can read. The collector checks most tables while it reads them: what it already told is
-    not told again, because nothing of it is left to find."""
+    """The snapshot the engine can read. The collector checks most tables while it reads them: a table it already told is not told again."""
     warnings, partial = list(snap.warnings), set(snap.partial_reads)
-    check = Intake(warnings, partial)
+    check = Intake(warnings, partial, tuple(snap.warnings))
     roles = check.lists(DIRECTORY_ROLES, {None: snap.directory_role_assignments, **(snap.consenting_user_roles or {})})
     assigned = roles.pop(None)
     return replace(

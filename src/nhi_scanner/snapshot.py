@@ -54,6 +54,10 @@ _PARTIAL_WARNINGS = {
     f"{UNUSABLE} federated credentials of app registrations": "app_federated_credentials",
     f"{UNUSABLE} federated credentials of managed identities": "mi_federated_credentials",
     f"{UNUSABLE} Azure OpenAI and AI Services accounts": "ai_accounts",
+    f"{UNUSABLE} permissions Microsoft Graph offers": "graph_permissions",
+    f"{UNUSABLE} permissions Exchange Online and SharePoint Online offer": "resource_permissions",
+    f"{UNUSABLE} Azure role definitions": "azure_role_assignments",
+    f"{UNUSABLE} user-assigned managed identities": "mi_federated_credentials",
 }
 
 
