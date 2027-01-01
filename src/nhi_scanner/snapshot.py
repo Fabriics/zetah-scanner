@@ -235,6 +235,8 @@ class TenantSnapshot:
     # The creations and consents in the Entra audit log that name an identity of this scan, as GET /auditLogs/directoryAudits
     # returns them, reduced to what the record uses. None when the log could not be read whole.
     audit_events: Optional[list[dict[str, Any]]] = None
+    # Events of that log that do not say what they are about, or whether it happened: with any, "nobody consented" is not proven for anyone
+    audit_lost: int = 0
     # When the scan began, before the credentials were read: a sign-in older than this can be compared with them
     started_at: Optional[datetime] = None
     # service principal id -> credential id -> (kind, last sign-in), from the credential report. None when not read.

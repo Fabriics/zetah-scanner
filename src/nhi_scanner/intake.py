@@ -35,9 +35,15 @@ def _fact(v: Any) -> tuple[Any, int]:
     return (_GONE, 1) if isinstance(v, str) and v and not v.strip() else _text(v)
 
 
-def _as_is(v: Any) -> tuple[Any, int]:
-    """The subject of a trust: spaces alone are a subject nobody knows, not a flexible credential, which has none."""
-    return (v, 0) if v is None or isinstance(v, str) else (_GONE, 1)
+def _subject(v: Any) -> tuple[Any, int]:
+    """Of a trust. A flexible credential has none: Microsoft documents null, so an empty text is a subject that was lost. Spaces alone are kept
+    as they came: no workflow has that subject, and the rules ask to check it."""
+    return (v, 0) if v is None or isinstance(v, str) and v else (_GONE, 1)
+
+
+def _for_whom(v: Any) -> tuple[Any, int]:
+    """Of a consent: one that does not say it is for everybody counts for the user it names, as the narrower of the two."""
+    return (v, 0) if v in ("AllPrincipals", "Principal") else (_GONE, 1)
 
 
 def _scopes(v: Any) -> tuple[Any, int]:
@@ -93,22 +99,24 @@ class Shape:
     whole: Callable[[dict[str, Any]], Optional[str]] = lambda _row: None  # the field that makes the row unusable, if any
     # the fields Microsoft always fills in this row, and whose absence would hide something: without them the row stays, and it is said
     expected: Callable[[dict[str, Any]], tuple[str, ...]] = lambda _row: ()
-    filled: tuple[str, ...] = ()  # the lists that, where expected, are never empty: an identity can have no secrets, not no names
+    # the lists that, where expected, are never empty and have no empty element: an identity can have no secrets, not no names
+    filled: tuple[str, ...] = ()
+    always: tuple[str, ...] = ()  # the fields read also when they are not there: what their absence means is for their own check to say
 
     def read(self, row: Any, wrong: Counter[str]) -> Optional[dict[str, Any]]:
         """The row, a corrected copy of it, or None when it cannot be used; ``wrong`` counts the values it lost."""
         out = row
         told = set()
         for name, read in self.fields.items():
-            if name not in row:
+            if name not in row and name not in self.always:
                 continue
-            value, bad = read(row[name])
-            if value is row[name] and not bad:
+            value, bad = read(row.get(name))
+            if value is row.get(name) and not bad:
                 continue
             if out is row:
                 out = dict(row)
             if value is _GONE:
-                del out[name]
+                out.pop(name, None)
             else:
                 out[name] = value
             if bad:
@@ -118,8 +126,14 @@ class Shape:
             if name not in told and (out.get(name) in (None, "") or name in self.filled and not out[name]):
                 wrong[name] += 1
                 told.add(name)
+            elif name in self.filled and name not in told and (empty := len(row[name]) - len(out[name])):
+                wrong[name] += empty
+                told.add(name)
         if secrets := told.intersection(SECRETS):  # a warning says how many, and this row that it is one of them
-            out = {**out, SECRETS_LOST: sorted({*secrets, *out.get(SECRETS_LOST, ())})}
+            before = out.get(SECRETS_LOST)  # an earlier check of the same row, unless it came with the answer
+            out = {**out, SECRETS_LOST: [s for s in SECRETS if s in secrets or isinstance(before, list) and s in before]}
+        if "subject" in told:
+            out = {**out, SUBJECT_LOST: True}
         return out
 
     def missing(self, row: Any) -> Optional[str]:
@@ -132,7 +146,14 @@ class Shape:
 
 
 SECRETS = ("passwordCredentials", "keyCredentials")
-SECRETS_LOST = "zetah:secrets_lost"  # not a name of Graph
+# Not names of Graph
+SECRETS_LOST = "zetah:secrets_lost"
+SUBJECT_LOST = "zetah:subject_lost"  # of a trust: it is not known to be flexible, which is one without a subject
+
+
+def subject_lost(trust: dict[str, Any]) -> bool:
+    """A subject that is there was not lost, whatever the mark says."""
+    return trust.get(SUBJECT_LOST) is True and not trust.get("subject")
 
 
 def _rows(shape: Shape) -> _Read:
@@ -152,7 +173,8 @@ _PERSON = Shape(("id",), {"@odata.type": _type_name, "userPrincipalName": _text,
 
 
 def _owners(v: Any) -> tuple[Any, int]:
-    """Graph answers with a list, empty when there are none: anything else is a list that was not read, not an identity of nobody."""
+    """Graph answers with a list, empty when there are none: anything else, or no answer, is a list that was not read, not an identity of
+    nobody."""
     kept, bad = _rows(_PERSON)(v)
     if kept is _GONE or kept is None:
         return [{"id": UNNAMED_OWNER}], bad or 1
@@ -179,7 +201,7 @@ def _publisher(v: Any) -> tuple[Any, int]:
 
 _CREDENTIALS = _rows(Shape((), {
     "keyId": _fact, "displayName": _text, "startDateTime": _date, "endDateTime": _date},
-    expected=lambda _c: ("startDateTime", "endDateTime")))
+    expected=lambda _c: ("keyId", "startDateTime", "endDateTime")))
 _COMMON: dict[str, _Read] = {
     "displayName": _text, "tags": _texts, "passwordCredentials": _CREDENTIALS, "keyCredentials": _CREDENTIALS,
     "owners": _owners, "description": _text, "notes": _text}
@@ -194,7 +216,7 @@ class Table:
 
 APPLICATIONS = Table("app registrations", "applications", Shape(("id", "appId"), {
     **_COMMON, "createdDateTime": _date, "publisherDomain": _text, "signInAudience": _fact, "servicePrincipalLockConfiguration": _object},
-    expected=lambda _a: ("signInAudience", "passwordCredentials", "keyCredentials")))
+    expected=lambda _a: ("signInAudience", "passwordCredentials", "keyCredentials"), always=("owners",)))
 
 
 def _filled(sp: dict[str, Any]) -> tuple[str, ...]:
@@ -224,8 +246,8 @@ def _nobody(grant: dict[str, Any]) -> Optional[str]:
 
 
 GRANTS = Table("delegated permission grants", "delegated_grants", Shape(
-    ("clientId", "resourceId"), {"id": _text, "scope": _scopes}, _nobody,
-    expected=lambda g: () if g.get("scope") == "" else ("scope",)))
+    ("clientId", "resourceId"), {"id": _text, "scope": _scopes, "consentType": _for_whom}, _nobody,
+    expected=lambda g: ("consentType",) if g.get("scope") == "" else ("consentType", "scope")))
 _APP_ROLE = Shape(("id", "principalId", "appRoleId"), {"principalType": _fact})
 _OFFERED = Shape(("id", "value"))
 GRAPH_OFFERED = Table("permissions Microsoft Graph offers", "graph_permissions", _OFFERED)
@@ -233,13 +255,15 @@ RESOURCE_OFFERED = Table("permissions Exchange Online and SharePoint Online offe
 GRAPH_PERMISSIONS = Table("Microsoft Graph application permissions", "graph_permissions", _APP_ROLE)
 RESOURCE_PERMISSIONS = Table("Exchange Online and SharePoint Online application permissions", "resource_permissions", _APP_ROLE)
 DIRECTORY_ROLES = Table("Entra role assignments", "directory_roles", Shape(
-    ("id", "principalId", "roleDefinitionId"), {"directoryScopeId": _fact}))
-ROLE_DEFINITIONS = Table("Entra role definitions", "directory_roles", Shape(("id",), {"displayName": _text, "templateId": _fact}))
+    ("id", "principalId", "roleDefinitionId"), {"directoryScopeId": _fact},
+    expected=lambda _a: ("directoryScopeId",)))  # a role that does not say where it holds counts for the whole tenant
+ROLE_DEFINITIONS = Table("Entra role definitions", "directory_roles", Shape(("id",), {"displayName": _text, "templateId": _fact},
+                                                                            expected=lambda _d: ("displayName",)))
 AZURE_ROLES = Table("Azure role assignments", "azure_role_assignments", Shape(
     ("id", "principalId", "roleName", "scope"), {"condition": _condition}))
 AZURE_DEFINITIONS = Table("Azure role definitions", "azure_role_assignments", Shape(("name", "roleName")))
-_FEDERATED = Shape((), {"id": _text, "name": _text, "issuer": _text, "subject": _as_is, "audiences": _texts, "identity_id": _text},
-                   expected=lambda _f: ("issuer",))  # without a subject it is a flexible one: the rules say so
+_FEDERATED = Shape((), {"id": _text, "name": _text, "issuer": _text, "subject": _subject, "audiences": _texts, "identity_id": _text},
+                   expected=lambda _f: ("id", "issuer"))  # without a subject it is a flexible one: the rules say so
 MANAGED_IDENTITIES = Table("user-assigned managed identities", "mi_federated_credentials", Shape(("id", "principalId")))
 APP_FEDERATION = Table("federated credentials of app registrations", "app_federated_credentials", _FEDERATED)
 MI_FEDERATION = Table("federated credentials of managed identities", "mi_federated_credentials", _FEDERATED)

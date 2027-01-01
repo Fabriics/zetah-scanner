@@ -413,7 +413,9 @@ def _audit_trail(snap: TenantSnapshot, index: RecordIndex, object_id: str) -> Au
         **_read(snap, SRC_AUDIT_LOG), items=events[:MAX_AUDIT_EVENTS], total=len(events),
         note=_join(_AUDIT_NOTE,
                    f"{MAX_AUDIT_EVENTS} of {len(events)} events are listed." if len(events) > MAX_AUDIT_EVENTS else None,
-                   f"{unusable} more event(s) came without an id of their own or a date that can be right: not listed." if unusable else None))
+                   f"{unusable} more event(s) came without an id of their own or a date that can be right: not listed." if unusable else None,
+                   f"{snap.audit_lost} event(s) of the log could not be used: some may be about this identity."
+                   if snap.audit_lost else None))
 
 
 _SIGN_IN_NOTE = "A date in Microsoft's report, in preview, does not prove that the sign-in succeeded."
@@ -545,9 +547,10 @@ def api_key_record(snap: TenantSnapshot, account: dict[str, Any]) -> IdentityRec
     reach = "public network access " + ("could not be read" if "public_network_access" not in account else
                                         "disabled" if account["public_network_access"] == "Disabled" else "enabled")
     default = ("could not be read" if "network_default_action" not in account else account["network_default_action"] or "not set")
+    where = f"in {account['location']}" if account.get("location") else "in a location that could not be read"
     return IdentityRecord(
         profile=ProfileSection(**_read(snap, SRC_AI_ACCOUNTS),
-                               description=f"{account.get('kind')} account in {account.get('location')}",
+                               description=f"{account.get('kind')} account {where}",
                                note=f"Endpoint {account.get('endpoint') or 'not stated'}; {reach}; "
                                     f"network default action {default}."),
         owners=OwnersSection(**na("Azure resources have no owner field: accountability comes from tags or role assignments.")),

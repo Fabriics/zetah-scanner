@@ -49,6 +49,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator, Optional
 
 from .commands import CONTROL, is_safe_live
+from .intake import subject_lost
 from .models import EntityType, FindingCategory, NHIEntity, SecurityFinding, Severity
 from .snapshot import (
     EXCHANGE_ONLINE_APP_ID, SHAREPOINT_ONLINE_APP_ID, SRC_APPLICATIONS, SRC_AZURE_RBAC, SRC_DIRECTORY_ROLES,
@@ -260,26 +261,29 @@ def _doors(ctx: r.RuleContext, e: NHIEntity) -> list[Step]:
     for src, f in federated:
         if not r.is_github_issuer(f.get("issuer")):
             continue
-        risk = r.github_subject_risk(f.get("subject"))
+        risk = r.github_trust_risk(f)
         if risk and risk[0] is Severity.HIGH:
             loose.append((src, f, risk[1]))
     # a subject Graph returns, on an issuer written as GitHub writes it, proves the door; prefer it
     loose.sort(key=lambda t: (not t[1].get("subject"), not r.github_issuer_as_written(t[1]["issuer"])))
     if loose:
         src, f, why = loose[0]
-        flexible = not f.get("subject")
+        unknown = not f.get("subject")
         odd_issuer = not r.github_issuer_as_written(f["issuer"])
         out.append(Step(
             "door", GITHUB_ACTIONS, e.entity_id,
             f"GitHub Actions can sign in as '{e.display_name}': {why}",
-            tuple(Proof(s, f"federated credential {x.get('name') or x.get('id')}: subject "
-                           f"{x.get('subject') or '(flexible, not returned by Graph)'}", credential_check(s, x))
+            # of a lost subject the proof is the issuer, in the words of the proofs above: who reads them knows no other form
+            tuple(Proof(s, f"federated credential {x.get('name') or x.get('id')}: "
+                           + (f"issuer {x['issuer']}" if subject_lost(x) else
+                              f"subject {x.get('subject') or '(flexible, not returned by Graph)'}"), credential_check(s, x))
                   for s, x, _ in loose),
-            proven=not flexible and not odd_issuer,
+            proven=not unknown and not odd_issuer,
             assumption=("the attacker can run a workflow the credential trusts: write access to the repository, or "
                         "pull requests from forks given write tokens"
-                        + ("; and the matching expression, not returned by Graph v1.0, admits such a workflow"
-                           if flexible else "")
+                        + ("" if not unknown else "; and its subject, which could not be read, admits such a workflow"
+                           if subject_lost(f) else
+                           "; and the matching expression, not returned by Graph v1.0, admits such a workflow")
                         + ("; and Entra accepts GitHub's token although the issuer is not written as GitHub writes it"
                            if odd_issuer else "")),
         ))

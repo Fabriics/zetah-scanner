@@ -109,7 +109,7 @@ affected rules are skipped, never guessed.
 | NHI-SEC-004 | credentials added on the service principal object (critical on Microsoft first-party apps, except hybrid Exchange, SharePoint or Skype certificates, which are flagged for review) | NHI3 |
 | NHI-SEC-005 | all credentials expire within 30 days, no replacement in place | — |
 | NHI-SEC-007 | Azure OpenAI or AI Services account that still accepts static API keys (high when reachable from the internet), with the non-human identities whose roles can list those keys | NHI4, NHI7, ASI03 |
-| NHI-SEC-006 | GitHub Actions federated credential bound too loosely: any pull request, a whole repository, a non-main branch, tags, an environment whose protection is not visible, or a flexible credential; also an issuer that starts exactly like GitHub's but is another address, high even on `main`; raised one level on privileged identities | NHI6 |
+| NHI-SEC-006 | GitHub Actions federated credential bound too loosely: any pull request, a whole repository, a non-main branch, tags, an environment whose protection is not visible, a flexible credential, or a subject that could not be read; also an issuer that starts exactly like GitHub's but is another address, high even on `main`; raised one level on privileged identities | NHI6 |
 | NHI-DORM-001 | no sign-in for N days, but valid credentials | NHI1 |
 | NHI-DORM-002 | never signed in, but valid credentials | NHI1 |
 | NHI-PERM-001 | Graph permissions that allow tenant takeover | NHI5 |
