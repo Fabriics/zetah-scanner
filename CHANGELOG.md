@@ -75,6 +75,17 @@ to an event and `Chat.ReadWrite.All`, which Microsoft says cannot send, are not 
 that the path is closed until someone enables it. When Exchange Web Services are the only way, it says that Microsoft is turning them
 off. `NHI-AGENT-008` judges the content of groups too.
 
+**`Chat.ReadWrite.All` is not a permission to send.** `NHI-AGENT-003` was critical for an AI agent with this application permission
+alone, and the attack chains took it for a way to send a stolen credential out. The tables of
+[Microsoft's API](https://learn.microsoft.com/en-us/graph/api/chat-post-messages) list one application permission for sending a
+message, `Teamwork.Migrate.All`, and `ChannelMessage.Send` exists only for a signed-in user. `Chat.ReadWrite.All` and `ChannelMessage.Send` no
+longer count as sending for an application: findings and chains that rested only on them disappear, without anything having changed in the tenant.
+- `NHI-AGENT-002` still reports an agent that can modify every chat, and now names what its own permissions allow, instead of the same
+  three examples for every agent
+- when mail is involved, `NHI-AGENT-003` says that Exchange can limit which mailboxes an application reaches, and that the scan does
+  not read it
+- the README lists the ways out that `NHI-AGENT-003` does not count yet
+
 **A malformed answer no longer costs the scan.** One consent without its client, or one identity with a null `accountEnabled`, could
 stop the whole scan with an error, or make findings disappear without a word. The tables the rules are built on are now checked first:
 - a row without a field the scan cannot do without is left out, a value of another type is treated as missing, and so is an empty one

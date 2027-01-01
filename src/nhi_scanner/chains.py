@@ -86,7 +86,7 @@ TAKEOVERS = (TENANT_TAKEOVER, AZURE_TAKEOVER)  # the goals of NHI-CHAIN-001
 # What an AI agent reads that a stranger can write: mail, files, sites, chats. Reading them is what makes it steerable.
 UNTRUSTED_INPUT_PERMISSIONS = frozenset(r.AGENT_BROAD_READ_PERMISSIONS)
 # Channels a steered agent can send something out with, without anyone holding its token.
-EGRESS_PERMISSIONS = frozenset({"Mail.Send", "Chat.ReadWrite.All", "ChannelMessage.Send"})
+EGRESS_PERMISSIONS = r.APP_SEND_PERMISSIONS
 OWNED_BY_PERMISSION = "Application.ReadWrite.OwnedBy"
 # Agent signals Microsoft sets; any other signal (a name, a tag) is chosen by the identity's owners.
 _AGENT_SIGNALS_FROM_MICROSOFT = {"entra_agent_id", "entra_agent_blueprint"}
