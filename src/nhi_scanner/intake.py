@@ -23,17 +23,30 @@ _Read = Callable[[Any], tuple[Any, int]]
 
 
 def _text(v: Any) -> tuple[Any, int]:
-    return (v, 0) if v is None or v == "" or isinstance(v, str) and v.strip() else (_GONE, 1)
+    """One of spaces alone is what somebody of the tenant or the publisher of an app wrote, not a failed read: it counts as no text, and
+    nobody can mark the whole scan as partial with it. Where Microsoft always writes one, ``expected`` says that it is not there."""
+    if isinstance(v, str):
+        return (v, 0) if v.strip() or not v else (_GONE, 0)
+    return (v, 0) if v is None else (_GONE, 1)
 
 
-def _words(v: Any) -> tuple[Any, int]:
-    """A name or a note, which somebody of the tenant or the publisher of an app chose. One of spaces alone is what they wrote, not a
-    failed read: it counts as no name, and nobody can mark the whole scan as partial with it."""
-    return (_GONE, 0) if isinstance(v, str) and v and not v.strip() else _text(v)
+def _fact(v: Any) -> tuple[Any, int]:
+    """A value Microsoft writes, from a list of its own: spaces alone are an answer that cannot be read."""
+    return (_GONE, 1) if isinstance(v, str) and v and not v.strip() else _text(v)
+
+
+def _as_is(v: Any) -> tuple[Any, int]:
+    """The subject of a trust: spaces alone are a subject nobody knows, not a flexible credential, which has none."""
+    return (v, 0) if v is None or isinstance(v, str) else (_GONE, 1)
+
+
+def _scopes(v: Any) -> tuple[Any, int]:
+    """Of a consent: spaces alone are a consent to nothing, as an empty text."""
+    return ("", 0) if isinstance(v, str) and not v.strip() else _text(v)
 
 
 def _type_name(v: Any) -> tuple[Any, int]:
-    return (_GONE, 0) if v is None else _text(v)
+    return (_GONE, 0) if v is None else _fact(v)
 
 
 def _flag(v: Any) -> tuple[Any, int]:
@@ -60,10 +73,17 @@ def _texts(v: Any) -> tuple[Any, int]:
 
 
 def _names(v: Any) -> tuple[Any, int]:
-    """The alternative names of a managed identity: an empty one says nothing, and nobody but Azure writes them."""
+    """The alternative names: an empty one says nothing. Azure writes those of a managed identity, and there ``expected`` says when none
+    is left; those of an app can be changed by who manages it."""
     kept, bad = _texts(v)
-    named = [x for x in kept if x.strip()] if isinstance(kept, list) else kept
-    return (kept, bad) if named == kept else (named, bad + len(kept) - len(named))
+    if not isinstance(kept, list) or all(x.strip() for x in kept):
+        return kept, bad
+    return [x for x in kept if x.strip()] or _GONE, bad
+
+
+def _condition(v: Any) -> tuple[Any, int]:
+    """Of an Azure role: spaces alone are no condition. The value stays, because without it the condition would be "not read"."""
+    return (None, 0) if isinstance(v, str) and not v.strip() else _text(v)
 
 
 @dataclass(frozen=True)
@@ -73,6 +93,7 @@ class Shape:
     whole: Callable[[dict[str, Any]], Optional[str]] = lambda _row: None  # the field that makes the row unusable, if any
     # the fields Microsoft always fills in this row, and whose absence would hide something: without them the row stays, and it is said
     expected: Callable[[dict[str, Any]], tuple[str, ...]] = lambda _row: ()
+    filled: tuple[str, ...] = ()  # the lists that, where expected, are never empty: an identity can have no secrets, not no names
 
     def read(self, row: Any, wrong: Counter[str]) -> Optional[dict[str, Any]]:
         """The row, a corrected copy of it, or None when it cannot be used; ``wrong`` counts the values it lost."""
@@ -94,8 +115,11 @@ class Shape:
                 wrong[name] += bad
                 told.add(name)
         for name in self.expected(out):
-            if name not in told and row.get(name) in (None, ""):
+            if name not in told and (out.get(name) in (None, "") or name in self.filled and not out[name]):
                 wrong[name] += 1
+                told.add(name)
+        if secrets := told.intersection(SECRETS):  # a warning says how many, and this row that it is one of them
+            out = {**out, SECRETS_LOST: sorted({*secrets, *out.get(SECRETS_LOST, ())})}
         return out
 
     def missing(self, row: Any) -> Optional[str]:
@@ -105,6 +129,10 @@ class Shape:
             if not isinstance(row.get(name), str) or not row[name].strip():
                 return name
         return self.whole(row)
+
+
+SECRETS = ("passwordCredentials", "keyCredentials")
+SECRETS_LOST = "zetah:secrets_lost"  # not a name of Graph
 
 
 def _rows(shape: Shape) -> _Read:
@@ -120,14 +148,15 @@ def _rows(shape: Shape) -> _Read:
     return read
 
 
-_PERSON = Shape(("id",), {"@odata.type": _type_name, "userPrincipalName": _text, "displayName": _words})
+_PERSON = Shape(("id",), {"@odata.type": _type_name, "userPrincipalName": _text, "displayName": _text})
 
 
 def _owners(v: Any) -> tuple[Any, int]:
+    """Graph answers with a list, empty when there are none: anything else is a list that was not read, not an identity of nobody."""
     kept, bad = _rows(_PERSON)(v)
-    if kept is _GONE:
-        return [{"id": UNNAMED_OWNER}], bad
-    if kept is None or len(kept) == len(v):
+    if kept is _GONE or kept is None:
+        return [{"id": UNNAMED_OWNER}], bad or 1
+    if len(kept) == len(v):
         return kept, bad
     # with its type, when there is one: an agent owned only by an application is nobody's
     lost = [r.get("@odata.type") if isinstance(r, dict) else None for r in v if _PERSON.missing(r)]
@@ -144,15 +173,16 @@ def _sponsors(v: Any) -> tuple[Any, int]:
 def _publisher(v: Any) -> tuple[Any, int]:
     if not isinstance(v, dict):
         return _object(v)
-    return (v, 0) if _text(v.get("displayName"))[1] == 0 else (_GONE, 1)
+    name, bad = _text(v.get("displayName"))
+    return (_GONE, bad) if name is _GONE else (v, 0)
 
 
 _CREDENTIALS = _rows(Shape((), {
-    "keyId": _text, "displayName": _words, "startDateTime": _date, "endDateTime": _date},
+    "keyId": _fact, "displayName": _text, "startDateTime": _date, "endDateTime": _date},
     expected=lambda _c: ("startDateTime", "endDateTime")))
 _COMMON: dict[str, _Read] = {
-    "displayName": _words, "tags": _texts, "passwordCredentials": _CREDENTIALS, "keyCredentials": _CREDENTIALS,
-    "owners": _owners, "description": _words, "notes": _words}
+    "displayName": _text, "tags": _texts, "passwordCredentials": _CREDENTIALS, "keyCredentials": _CREDENTIALS,
+    "owners": _owners, "description": _text, "notes": _text}
 
 
 @dataclass(frozen=True)
@@ -163,23 +193,28 @@ class Table:
 
 
 APPLICATIONS = Table("app registrations", "applications", Shape(("id", "appId"), {
-    **_COMMON, "createdDateTime": _date, "publisherDomain": _text, "signInAudience": _text, "servicePrincipalLockConfiguration": _object},
-    expected=lambda _a: ("displayName", "signInAudience", "passwordCredentials", "keyCredentials")))
+    **_COMMON, "createdDateTime": _date, "publisherDomain": _text, "signInAudience": _fact, "servicePrincipalLockConfiguration": _object},
+    expected=lambda _a: ("signInAudience", "passwordCredentials", "keyCredentials")))
 
 
 def _filled(sp: dict[str, Any]) -> tuple[str, ...]:
-    """Of a service principal. Managed identities have no owner organization, applications no alternative names."""
-    if sp.get("@odata.type") == "#microsoft.graph.agentIdentity":  # another read, with fewer fields
-        return "displayName", "appId", "accountEnabled"
-    own = {"Application": ("appOwnerOrganizationId",), "ManagedIdentity": ("alternativeNames",)}.get(sp.get("servicePrincipalType") or "", ())
-    return "displayName", "appId", "servicePrincipalType", "accountEnabled", "passwordCredentials", "keyCredentials", *own
+    """Of a service principal. A name can be null, as Microsoft says, and it is then no name. Managed identities have no owner
+    organization, applications no alternative names."""
+    kind = sp.get("@odata.type")
+    if kind == "#microsoft.graph.agentIdentity" or sp.get("servicePrincipalType") == "ServiceIdentity":
+        return ("accountEnabled",)  # Graph documents no appId on it
+    if kind == "#microsoft.graph.agentIdentityBlueprintPrincipal":  # its credentials are on the blueprint, an application
+        return "appId", "servicePrincipalType", "accountEnabled", "appOwnerOrganizationId"
+    own = {"Application": ("appOwnerOrganizationId",),
+           "ManagedIdentity": ("alternativeNames",)}.get(sp.get("servicePrincipalType") or "", ())
+    return "appId", "servicePrincipalType", "accountEnabled", "passwordCredentials", "keyCredentials", *own
 
 
 SERVICE_PRINCIPALS = Table("service principals", "service_principals", Shape(("id",), {
-    **_COMMON, "@odata.type": _type_name, "appId": _text, "servicePrincipalType": _text, "accountEnabled": _flag,
-    "appOwnerOrganizationId": _text, "verifiedPublisher": _publisher, "alternativeNames": _names,
-    "preferredSingleSignOnMode": _text, "agentIdentityBlueprintId": _text, "sponsors": _sponsors},
-    expected=_filled))
+    **_COMMON, "@odata.type": _type_name, "appId": _fact, "servicePrincipalType": _fact, "accountEnabled": _flag,
+    "appOwnerOrganizationId": _fact, "verifiedPublisher": _publisher, "alternativeNames": _names,
+    "preferredSingleSignOnMode": _text, "agentIdentityBlueprintId": _fact, "sponsors": _sponsors},
+    expected=_filled, filled=("alternativeNames",)))
 
 
 def _nobody(grant: dict[str, Any]) -> Optional[str]:
@@ -189,28 +224,28 @@ def _nobody(grant: dict[str, Any]) -> Optional[str]:
 
 
 GRANTS = Table("delegated permission grants", "delegated_grants", Shape(
-    ("clientId", "resourceId"), {"id": _text, "scope": _text}, _nobody,
-    expected=lambda g: () if g.get("scope") == "" else ("scope",)))  # an empty text is a consent to nothing
-_APP_ROLE = Shape(("id", "principalId", "appRoleId"), {"principalType": _text})
+    ("clientId", "resourceId"), {"id": _text, "scope": _scopes}, _nobody,
+    expected=lambda g: () if g.get("scope") == "" else ("scope",)))
+_APP_ROLE = Shape(("id", "principalId", "appRoleId"), {"principalType": _fact})
 _OFFERED = Shape(("id", "value"))
 GRAPH_OFFERED = Table("permissions Microsoft Graph offers", "graph_permissions", _OFFERED)
 RESOURCE_OFFERED = Table("permissions Exchange Online and SharePoint Online offer", "resource_permissions", _OFFERED)
 GRAPH_PERMISSIONS = Table("Microsoft Graph application permissions", "graph_permissions", _APP_ROLE)
 RESOURCE_PERMISSIONS = Table("Exchange Online and SharePoint Online application permissions", "resource_permissions", _APP_ROLE)
 DIRECTORY_ROLES = Table("Entra role assignments", "directory_roles", Shape(
-    ("id", "principalId", "roleDefinitionId"), {"directoryScopeId": _text}))
-ROLE_DEFINITIONS = Table("Entra role definitions", "directory_roles", Shape(("id",), {"displayName": _words, "templateId": _text}))
+    ("id", "principalId", "roleDefinitionId"), {"directoryScopeId": _fact}))
+ROLE_DEFINITIONS = Table("Entra role definitions", "directory_roles", Shape(("id",), {"displayName": _text, "templateId": _fact}))
 AZURE_ROLES = Table("Azure role assignments", "azure_role_assignments", Shape(
-    ("id", "principalId", "roleName", "scope"), {"condition": _text}))
+    ("id", "principalId", "roleName", "scope"), {"condition": _condition}))
 AZURE_DEFINITIONS = Table("Azure role definitions", "azure_role_assignments", Shape(("name", "roleName")))
-_FEDERATED = Shape((), {"id": _text, "name": _words, "issuer": _text, "subject": _text, "audiences": _texts, "identity_id": _text},
+_FEDERATED = Shape((), {"id": _text, "name": _text, "issuer": _text, "subject": _as_is, "audiences": _texts, "identity_id": _text},
                    expected=lambda _f: ("issuer",))  # without a subject it is a flexible one: the rules say so
 MANAGED_IDENTITIES = Table("user-assigned managed identities", "mi_federated_credentials", Shape(("id", "principalId")))
 APP_FEDERATION = Table("federated credentials of app registrations", "app_federated_credentials", _FEDERATED)
 MI_FEDERATION = Table("federated credentials of managed identities", "mi_federated_credentials", _FEDERATED)
 AI_ACCOUNTS = Table("Azure OpenAI and AI Services accounts", "ai_accounts", Shape(("id", "name", "kind"), {
-    "location": _text, "endpoint": _text, "sku": _text, "disable_local_auth": _flag,
-    "public_network_access": _text, "network_default_action": _text}))
+    "location": _fact, "endpoint": _text, "sku": _fact, "disable_local_auth": _flag,
+    "public_network_access": _fact, "network_default_action": _fact}))
 TABLES = (APPLICATIONS, SERVICE_PRINCIPALS, GRANTS, GRAPH_PERMISSIONS, RESOURCE_PERMISSIONS, DIRECTORY_ROLES,
           ROLE_DEFINITIONS, AZURE_ROLES, APP_FEDERATION, MI_FEDERATION, AI_ACCOUNTS, GRAPH_OFFERED, RESOURCE_OFFERED,
           AZURE_DEFINITIONS, MANAGED_IDENTITIES)

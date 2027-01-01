@@ -1075,6 +1075,9 @@ def _part(row: dict[str, Any], key: str) -> dict[str, Any]:
     return row[key] if isinstance(row.get(key), dict) else {}
 
 
+_NO_ANSWER: list[Any] = []  # in place of a setting whose container is not there: no setting is a list, so intake.py says it was not read
+
+
 def _collect_mi_federation(
     arm: _Http, subs: list[dict[str, Any]], warnings: list[str], partial: set[str],
 ) -> dict[str, list[dict[str, Any]]]:
@@ -1127,14 +1130,19 @@ def _collect_ai_accounts(arm: _Http, subs: list[dict[str, Any]], warnings: list[
         for a in accounts:
             if isinstance(a.get("kind"), str) and a["kind"].strip() and a["kind"] not in AI_KINDS:
                 continue  # one without a kind stays: the check of the table leaves it out and says so
-            props = _part(a, "properties")
-            out.append({
-                "id": a.get("id"), "name": a.get("name") or str(a.get("id")).rsplit("/", 1)[-1], "kind": a.get("kind"),
-                "location": a.get("location"), "endpoint": props.get("endpoint"), "sku": _part(a, "sku").get("name"),
+            props, networks = _part(a, "properties"), _part(a, "properties").get("networkAcls")
+            settings = {
                 # Azure leaves it out, or null, where nobody turned the keys off
                 "disable_local_auth": False if props.get("disableLocalAuth") is None else props["disableLocalAuth"],
                 "public_network_access": props.get("publicNetworkAccess"),
-                "network_default_action": _part(props, "networkAcls").get("defaultAction"),
+                "network_default_action": None if networks is None else networks.get("defaultAction") if isinstance(networks, dict)
+                else _NO_ANSWER,
+            } if isinstance(a.get("properties"), dict) else dict.fromkeys(
+                ("disable_local_auth", "public_network_access", "network_default_action"), _NO_ANSWER)
+            out.append({
+                "id": a.get("id"), "name": a.get("name") or str(a.get("id")).rsplit("/", 1)[-1], "kind": a.get("kind"),
+                "location": a.get("location"), "endpoint": props.get("endpoint"), "sku": _part(a, "sku").get("name"),
+                **settings,
             })
     if unreadable == len(subs):
         raise CollectionError("no subscription could be read")

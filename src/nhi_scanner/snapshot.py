@@ -65,6 +65,15 @@ _PARTIAL_WARNINGS = {
 CONSENTS_NOT_JUDGED = "Consented for every user, and not judged:"
 
 
+def lost(warnings: list[str], table: str, *fields: str) -> bool:
+    """Whether the check of a table (intake.py) lost a value of these fields or, without fields, a whole row."""
+    said = "".join(w for w in warnings if w.startswith(f"{UNUSABLE} {table}: "))
+    if not fields:
+        return "left out" in said
+    missing = re.search(r"treated as missing \(([^)]*)\)", said)
+    return bool(missing) and not {*fields}.isdisjoint(missing[1].split(", "))
+
+
 def partial_reads(warnings: list[str]) -> set[str]:
     """Which reads a scan could not finish, from the warnings of its payload: a report works on saved scans too."""
     out = {key.strip() for w in warnings if w.startswith(CHAINS_NOT_SEARCHED)

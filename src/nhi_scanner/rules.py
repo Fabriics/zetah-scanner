@@ -1047,15 +1047,21 @@ def ai_account_key_auth(ctx: RuleContext) -> list[SecurityFinding]:
         public = meta.get("public_network_access") != "Disabled" and meta.get("network_default_action") != "Deny"
         readers = _key_readers(ctx, meta["resource_id"])
         name = entity.display_name.removesuffix(" (keys)")
+        known, network = meta.get("local_auth_read", True), meta.get("network_read", True)
+        anywhere = "" if not public else " from the internet" if network else ", perhaps from the internet"
         out.append(ctx.finding(
             entity, "NHI-SEC-007",
             category=FindingCategory.SECRET_HYGIENE,
             severity=Severity.HIGH if public else Severity.MEDIUM,
-            title=f"{meta.get('kind')} account accepts static API keys" + (" from the internet" if public else ""),
+            title=f"{meta.get('kind')} account {'accepts' if known else 'may accept'} static API keys{anywhere}",
             description=(
-                f"'{name}' has local authentication enabled: two account keys accept requests with no identity behind "
-                "them, no owner and no expiry." + (" Public network access is open, so a copied key works from anywhere."
-                                                   if public else " Network access is restricted, which limits where a key works.")
+                (f"'{name}' has local authentication enabled" if known else
+                 f"Whether local authentication is disabled on '{name}' could not be read, so it is treated as enabled")
+                + f": {'' if known else 'if it is not, '}two account keys accept requests with no identity behind "
+                "them, no owner and no expiry."
+                + (" Network access is restricted, which limits where a key works." if not public else
+                   " Public network access is open, so a copied key works from anywhere." if network else
+                   " Which networks can reach it could not be read whole, so it is treated as open to all of them.")
                 + (f" {len(readers)} non-human identit{'y' if len(readers) == 1 else 'ies'} can read the keys." if readers else "")
             ),
             attack_path_context=(
@@ -1072,7 +1078,8 @@ def ai_account_key_auth(ctx: RuleContext) -> list[SecurityFinding]:
                 "# Enforce it everywhere with the Azure Policy 'Azure AI Services resources should have key access disabled'.",
             ]),
             evidence={"kind": meta.get("kind"), "endpoint": meta.get("endpoint"), "public_network_access": meta.get("public_network_access"),
-                      "network_default_action": meta.get("network_default_action"), "key_readers": readers},
+                      "network_default_action": meta.get("network_default_action"), "key_readers": readers,
+                      **({} if known else {"local_auth_read": False}), **({} if network else {"network_read": False})},
         ))
     return out
 
@@ -1429,7 +1436,7 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
                 "permissions": [{k: (v.value if isinstance(v, Severity) else v) for k, v in p.items() if k != "why"}
                                 for p in perms],
                 "write_permissions": writes,
-                "account_enabled": entity.is_enabled,
+                "account_enabled": entity.is_enabled if entity.raw_metadata.get("enabled_read", True) else None,  # None: not read
                 "last_sign_in": _iso(entity.last_sign_in),
                 "sign_in_read": ctx.snap.signin_activity is not None and entity.app_id not in ctx.snap.signin_unreadable,
                 "other_apps_from_vendor": siblings,
@@ -1606,7 +1613,7 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                 "device_mail_client": on_device,  # why the severity is one level lower, when it is
                 "permissions_not_judged": others[:_LISTED],
                 "permissions_not_judged_count": len(others),
-                "account_enabled": entity.is_enabled,
+                "account_enabled": entity.is_enabled if entity.raw_metadata.get("enabled_read", True) else None,  # None: not read
                 "last_sign_in": _iso(entity.last_sign_in),
                 "sign_in_read": ctx.snap.signin_activity is not None and entity.app_id not in ctx.snap.signin_unreadable,
                 "other_apps_from_vendor": siblings,
@@ -1934,6 +1941,9 @@ def _sends(scope: str) -> bool:
     return bool(_SENDS_CONTENT.fullmatch(scope))
 
 
+_EWS = re.compile(r"\bEWS\.", re.IGNORECASE)
+
+
 def _read_and_send(scopes: Iterable[str]) -> tuple[list[str], list[str]]:
     """What reads content and what lets it out, among the permissions one user gave. A mailbox rule lets out only mail."""
     names = sorted(scopes)
@@ -1941,13 +1951,24 @@ def _read_and_send(scopes: Iterable[str]) -> tuple[list[str], list[str]]:
     return list(filter(_reads, names)), [s for s in names if _sends(s) or mail and _MAIL_RULE.fullmatch(s)]
 
 
+# https://techcommunity.microsoft.com/blog/exchange/exchange-online-ews-your-time-is-almost-up/4492361
+# https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-ews-exchange-online
+_EWS_ENDS = (" (Microsoft has been turning off Exchange Web Services in Exchange Online since October 2026, for good on April 1, 2027: "
+             "this path is open only while they still work in the organization)")
+
+
 def _way_out(held: Iterable[frozenset[str]]) -> str:
-    """One path to tell, with two permissions of the same user: by a permission that sends by itself when there is one."""
-    ways = [_read_and_send(scopes) for scopes in held]
+    """One path to tell, with two permissions of the same user: by a permission that sends by itself when there is one, and through
+    Exchange Web Services only when there is no other, mailbox rules included."""
+    held = list(held)
+    live = [way for scopes in held if all(way := _read_and_send(s for s in scopes if not _EWS.search(s)))]
+    ways = live or [_read_and_send(scopes) for scopes in held]
+    ends = "" if live else _EWS_ENDS
     for reads, sends in ways:
         if out := next(filter(_sends, sends), None):
-            return (f"it reads that user's data and sends it out via {out}, which allows both" if reads == [out] else
-                    f"it reads that user's data via {next(r for r in reads if r != out)} and sends it out via {out}")
+            read = next((r for r in reads if r != out), out)
+            return (f"it reads that user's data and sends it out via {out}, which allows both" if read == out else
+                    f"it reads that user's data via {read} and sends it out via {out}") + ends
     reads, sends = ways[0]
     return (f"it reads that user's mail via {next(filter(_READS_MAIL.fullmatch, reads))} and gets it out via {sends[0]}, with a rule that "
             "forwards what the user receives (outside the organization only where its outbound mail policy allows it)")

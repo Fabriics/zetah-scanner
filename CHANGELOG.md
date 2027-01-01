@@ -72,17 +72,24 @@ every other permission, such as those that only read calendars, contacts or the 
 also SMTP, Exchange Web Services, ActiveSync and group conversations. `MailboxSettings.ReadWrite` cannot send, but can create a rule
 that forwards mail: it counts only together with a permission that reads mail. Expect new findings. Sharing a file, inviting someone
 to an event and `Chat.ReadWrite.All`, which Microsoft says cannot send, are not counted as sending. On a disabled app the finding says
-that the path is closed until someone enables it.
+that the path is closed until someone enables it. When Exchange Web Services are the only way, it says that Microsoft is turning them
+off. `NHI-AGENT-008` judges the content of groups too.
 
 **A malformed answer no longer costs the scan.** One consent without its client, or one identity with a null `accountEnabled`, could
 stop the whole scan with an error, or make findings disappear without a word. The tables the rules are built on are now checked first:
 - a row without a field the scan cannot do without is left out, a value of another type is treated as missing, and so is an empty one
   where Microsoft always writes a value, such as the permissions of a consent or the end date of a secret
+- a name or another text that the tenant or a publisher left empty, or wrote with spaces alone, is no value and no failed read
 - all of it is said in a warning, with how many and in which fields, and that read counts as partial in the identity record, in the
   attack chains and in the PDF: "nothing found" is not "nothing there"
 - what is not known is not taken for good: an identity whose account status cannot be read counts as enabled and an AI account whose key
   setting cannot be read counts as open to keys, an owner without an id is still an owner, and an agent whose sponsors cannot be read
-  is not reported as orphaned
+  is not reported as orphaned. Nor is an identity whose app registration was left out, or could not be matched because its own `appId`,
+  type or organization was not usable: its owners and credentials say that there may be more, and its trusts are "not read"
+- an application that signed in with a credential it does not seem to have is not accused when one of its own could not be read
+- "it may hold more" stands on the record of the identity that lost an owner or a secret, not on all of them, and a role or a permission
+  whose name alone was lost shows its id: no list is incomplete for that
+- where Azure answers without the settings of an AI account, its keys and its networks are "not read", not open
 
 **GitHub trusts.**
 - `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it

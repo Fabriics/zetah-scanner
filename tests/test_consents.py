@@ -380,6 +380,23 @@ def test_two_permissions_are_told_when_there_are_two():
     assert "via Notes.Read and sends it out via Group.ReadWrite.All." in text
 
 
+def test_exchange_web_services_are_told_last_and_as_ending():
+    def told(*scopes):
+        grants = [lambda s, c=c, i=i: grant(s, "Nimbus AI Assistant", c, user=f"u-{i}", gid=f"g{i}") for i, c in enumerate(scopes)]
+        return findings(scan_with(*grants), "NHI-AGENT-006")["Nimbus AI Assistant"].attack_path_context
+    ends = "for good on April 1, 2027"
+    assert ends in told("EWS.AccessAsUser.All") and ends in told("Chat.Read ews.accessasuser.all")
+    for live in (["EWS.AccessAsUser.All Mail.Read Mail.Send"], ["EWS.AccessAsUser.All", "Mail.Read Mail.Send"]):
+        assert "via Mail.Read and sends it out via Mail.Send." in told(*live) and ends not in told(*live)
+    # the other way can be one permission alone, or a mailbox rule: waiting for the end of Exchange Web Services would not close it
+    for both in ("Group.ReadWrite.All", "Chat.ReadWrite", "EAS.AccessAsUser.All"):
+        assert f"sends it out via {both}, which allows both." in told(f"EWS.AccessAsUser.All {both}")
+    rule = "Mail.Read MailboxSettings.ReadWrite"
+    for live in ([f"EWS.AccessAsUser.All {rule}"], ["EWS.AccessAsUser.All", rule]):
+        assert "gets it out via MailboxSettings.ReadWrite, with a rule" in told(*live) and "EWS" not in told(*live)
+    assert ends in told("EWS.AccessAsUser.All Mail.Send") and "News.Read" not in told("News.Read EWS.AccessAsUser.All")
+
+
 def test_a_mailbox_rule_counts_only_with_the_mail():
     f = exfiltration(("Microsoft Graph", "Files.Read.All Mail.Send"), ("Microsoft Graph", "MailboxSettings.ReadWrite"), user=None)
     assert f.evidence["egress_scopes"] == ["Mail.Send"] and f.evidence["scopes_for_all_users"] == ["Files.Read.All", "Mail.Send"]

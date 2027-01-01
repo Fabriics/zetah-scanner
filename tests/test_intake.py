@@ -20,6 +20,7 @@ from src.nhi_scanner.demo import build_demo_snapshot
 from src.nhi_scanner.engine import run_scan
 from src.nhi_scanner.models import EntityType, SectionStatus
 from src.nhi_scanner.pdf_report import _Report, write_pdf_report
+from src.nhi_scanner.record import MAY_HOLD_MORE
 from src.nhi_scanner.rules import RULES
 from src.nhi_scanner.snapshot import CHAINS_NOT_SEARCHED, EXCHANGE_ONLINE_APP_ID, UNUSABLE, partial_reads
 
@@ -79,7 +80,8 @@ def test_no_damaged_value_stops_the_engine(table, bad):
 # What Microsoft can answer: a finding less is then the truth, or another warning tells it
 MEANT = {("delegated_permission_grants", "scope", "empty"),  # a consent to nothing
          ("ai_accounts", "disable_local_auth", "true"),
-         ("service_principals", "displayName", "blank"),  # its publisher called it so: _words
+         ("delegated_permission_grants", "scope", "blank"),
+         *(("service_principals", "displayName", bad) for bad in ("blank", "empty", "null", "missing")),  # its publisher gave it no name
          ("service_principals", "sponsors", "missing")}  # the collector leaves them out and warns
 
 
@@ -147,7 +149,7 @@ def test_no_damaged_answer_stops_the_collection(monkeypatch, bad):
     whole = run_scan(collector.collect())
     assert not said(whole) and {"NHI-RBAC-001", "NHI-PERM-001", "NHI-SEC-006", "NHI-SEC-007", "NHI-AGENT-006"} <= {r for r, _ in found(whole)}
     # a consent to nothing, keys turned off, one credential less in a list
-    legit = {("scope", "empty"), ("disableLocalAuth", "true"), *((n, "missing") for n in range(9))}
+    legit = {("scope", "empty"), ("scope", "blank"), ("disableLocalAuth", "true"), *((n, "missing") for n in range(9))}
     known = set(whole.metadata.collection_warnings)
     for url, answer in routes.items():
         for path in kinds(answer).values():
@@ -359,7 +361,89 @@ def test_keys_nobody_turned_off_are_on_and_an_odd_setting_is_told(monkeypatch):
     for value, told in ((None, 0), (MISSING, 0), (False, 0), ("true", 1), (1, 1)):
         _backend(monkeypatch, routes={**AZURE, url: damage(AZURE[url], ("value", 0, "properties", "disableLocalAuth"), value)})
         p = run_scan(collector.collect())
-        assert "NHI-SEC-007" in {r for r, _ in found(p)} and len(said(p)) == told
+        assert len(said(p)) == told
+        f = next(f for f in p.findings if f.rule_id == "NHI-SEC-007")
+        sure = ("has local authentication enabled: two" in f.description, "accepts static" in f.title, "local_auth_read" not in f.evidence)
+        doubt = ("could not be read, so it is treated as enabled: if it is not, two" in f.description, "may accept" in f.title,
+                 f.evidence.get("local_auth_read") is False)
+        assert (sure, doubt) == (((True,) * 3, (False,) * 3) if not told else ((False,) * 3, (True,) * 3))
+        note = next(e for e in p.entities if e.entity_id == f.entity_id).record.credentials.note
+        assert note.startswith("Whether" if told else "Two account keys")
+
+
+@pytest.mark.parametrize("path, values, title, evidence", [
+    (("properties",), (None, MISSING, 7, "x", [1]), "may accept", {"local_auth_read": False, "network_read": False}),
+    (("properties", "networkAcls"), (7, "x", [1]), "accepts static API keys, perhaps from the internet", {"network_read": False}),
+])
+def test_azure_answers_without_the_settings_of_an_account(monkeypatch, path, values, title, evidence):
+    """From Azure's own answer: the keys and the networks are not stated as open, and the scan is partial."""
+    url = "/subscriptions/sub-a/providers/Microsoft.CognitiveServices/accounts"
+    for value in values:
+        _backend(monkeypatch, routes={**AZURE, url: damage(AZURE[url], ("value", 0, *path), value)})
+        p = run_scan(collector.collect())
+        assert len(said(p)) == 1 and "AI Services accounts" in said(p)[0]
+        f = next(f for f in p.findings if f.rule_id == "NHI-SEC-007")
+        assert title in f.title and "could not be read" in f.description and "Public network access is open" not in f.description
+        assert {k: v for k, v in f.evidence.items() if k in ("local_auth_read", "network_read")} == evidence
+    for value in (None, MISSING, {}):  # what Azure writes when nobody set a rule
+        _backend(monkeypatch, routes={**AZURE, url: damage(AZURE[url], ("value", 0, "properties", "networkAcls"), value)})
+        p = run_scan(collector.collect())
+        assert said(p) == [] and "network_read" not in next(f for f in p.findings if f.rule_id == "NHI-SEC-007").evidence
+
+
+def test_the_keys_of_an_account_that_does_not_say_whether_they_work_are_not_listed():
+    demo = build_demo_snapshot(NOW)
+    account = demo.ai_accounts[0]
+    account["disable_local_auth"] = "x"
+    keys = next(e.record.credentials for e in run_scan(demo, now=NOW).entities if e.entity_id == account["id"])
+    assert (keys.status, keys.items) == (SectionStatus.NOT_READ, []) and "two account keys" in keys.note
+
+
+def test_the_secrets_of_a_vendor_app_that_could_not_be_read_are_said():
+    demo = build_demo_snapshot(NOW)
+    vendor = next(e.entity_id for e in run_scan(demo, now=NOW).entities if e.raw_metadata.get("is_external_app"))
+    managed = next(e.entity_id for e in run_scan(demo, now=NOW).entities if e.raw_metadata.get("servicePrincipalType") == "ManagedIdentity")
+    next(sp for sp in demo.service_principals if sp["id"] == vendor)["passwordCredentials"] = 7
+    notes = {e.entity_id: e.record.credentials.note for e in run_scan(demo, now=NOW).entities}
+    assert "publisher's app registration" in notes[vendor] and MAY_HOLD_MORE in notes[vendor]
+    assert "handled by Azure" in notes[managed] and [i for i, n in notes.items() if MAY_HOLD_MORE in (n or "")] == [vendor]  # of it alone
+
+
+def test_only_the_identity_that_lost_an_owner_may_have_more():
+    demo = build_demo_snapshot(NOW)
+    app = next(a for a in demo.applications if a.get("owners") and any(s.get("appId") == a["appId"] for s in demo.service_principals))
+    app["owners"] = [*app["owners"], 7]
+    sp = next(s for s in demo.service_principals if s.get("appId") == app["appId"])
+    p = run_scan(demo, now=NOW)
+    assert said(p) and {e.entity_id for e in p.entities if MAY_HOLD_MORE in (e.record.owners.note or "")} == {app["id"], sp["id"]}
+
+
+def test_an_application_whose_service_principal_was_left_out_is_not_said_to_work_elsewhere():
+    here, elsewhere = "could not be read", "it signs in to other tenants only"
+    for damage_, told in ((lambda sp: sp.update(id=None), here), (lambda sp: sp.update(appId=7), here), (lambda sp: sp.update(description=7), None)):
+        demo = build_demo_snapshot(NOW)
+        app = next(a for a in demo.applications if a["displayName"] == "payments-api")
+        damage_(next(s for s in demo.service_principals if s.get("appId") == app["appId"]))
+        p = run_scan(demo, now=NOW)
+        e = next(e for e in p.entities if e.entity_id == app["id"])
+        note = e.record.activity.note or ""
+        assert _Report(p, "Demo").activity(e) != "elsewhere"
+        assert elsewhere not in note and (here in note) == (told is not None)
+    demo.service_principals = [s for s in demo.service_principals if s.get("appId") != app["appId"]]
+    assert elsewhere in next(e.record.activity.note for e in run_scan(demo, now=NOW).entities if e.entity_id == app["id"])
+
+
+def test_a_name_that_was_lost_does_not_make_a_list_incomplete(monkeypatch):
+    def notes(routes):
+        _backend(monkeypatch, routes=routes)
+        p = run_scan(collector.collect())
+        return said(p), next(e.record for e in p.entities if e.entity_id == APP_SP)
+    url = "/v1.0/roleManagement/directory/roleDefinitions"
+    told, record = notes({url: {"value": [{**r, "displayName": 7} for r in ROUTES[url]["value"]]}})
+    assert told and "an id stands in their place" in record.directory_roles.note and MAY_HOLD_MORE not in record.directory_roles.note
+    held = "/v1.0/roleManagement/directory/roleAssignments"
+    told, record = notes({held: {"value": [*ROUTES[held]["value"], {"id": 7}]}})
+    assert told and MAY_HOLD_MORE in record.directory_roles.note
 
 
 def test_an_agent_owned_only_by_an_app_without_an_id_is_still_nobodys():
@@ -388,6 +472,106 @@ def test_a_name_of_spaces_is_no_name_and_does_not_make_the_scan_partial():
     assert not said(p) and {demo.applications[0]["id"], demo.service_principals[0]["id"]} <= {e.entity_id for e in p.entities}
 
 
+# what an administrator, the owner of an app or its publisher can write: it must not hold open every problem of the tenant
+@pytest.mark.parametrize("table, of, change", [
+    *(("service_principals", "Application", {"alternativeNames": v}) for v in ([""], [" "], [], None)),
+    *(("service_principals", "Application", {"displayName": v, "preferredSingleSignOnMode": v}) for v in ("", " ", None)),
+    ("service_principals", "Application", {"verifiedPublisher": {"displayName": " "}}),
+    ("service_principals", "ManagedIdentity", {"alternativeNames": [" ", "isExplicit=False"]}),
+    *(("applications", None, {"displayName": v, "publisherDomain": v, "notes": v}) for v in ("", " ", None)),
+    ("delegated_permission_grants", None, {"scope": " "}),
+    ("app_federated_credentials", None, {"name": " "}),
+    ("azure_role_assignments", None, {"condition": " "}),
+])
+def test_an_empty_text_somebody_wrote_does_not_make_the_scan_partial(table, of, change):
+    demo = build_demo_snapshot(NOW)
+    rows = getattr(demo, table)
+    rows = [r for group in rows.values() for r in group or []] if isinstance(rows, dict) else rows
+    next(r for r in rows if of is None or r["servicePrincipalType"] == of).update(change)
+    assert not said(run_scan(demo, now=NOW))
+
+
+def test_a_subject_of_spaces_is_not_a_flexible_credential():
+    demo = build_demo_snapshot(NOW)
+    trust = next(rows for rows in demo.app_federated_credentials.values() if rows)[0]
+    trust.update(issuer="https://token.actions.githubusercontent.com", subject=" ")
+    p = run_scan(demo, now=NOW)
+    risks = [c["risk"] for f in p.findings if f.rule_id == "NHI-SEC-006" for c in f.evidence["credentials"] if c["name"] == trust["name"]]
+    assert not said(p) and risks and not any("flexible" in r for r in risks)
+
+
+@pytest.mark.parametrize("table, field", [
+    ("ai_accounts", "public_network_access"), ("ai_accounts", "network_default_action"), ("directory_role_assignments", "directoryScopeId"),
+    ("graph_app_role_assignments", "principalType"), ("service_principals", "agentIdentityBlueprintId")])
+def test_a_value_of_microsoft_made_of_spaces_is_told(table, field):
+    demo = build_demo_snapshot(NOW)
+    getattr(demo, table)[0][field] = " "
+    assert f"({field})" in "".join(said(run_scan(demo, now=NOW)))
+
+
+@pytest.mark.parametrize("names", [[" "], [], None])
+def test_a_managed_identity_without_its_names_is_told(names):
+    demo = build_demo_snapshot(NOW)
+    next(s for s in demo.service_principals if s["servicePrincipalType"] == "ManagedIdentity")["alternativeNames"] = names
+    assert "alternativeNames" in "".join(said(run_scan(demo, now=NOW)))
+
+
+def test_an_owner_that_cannot_be_read_is_noted_where_the_owners_are():
+    demo = build_demo_snapshot(NOW)
+    app = next(s for s in demo.service_principals if s["displayName"] == "Nimbus AI Assistant")
+    own = demo.applications[0]
+    own["owners"] = [{"displayName": "no id"}]
+    records = {e.entity_id: e.record for e in run_scan(demo, now=NOW).entities}
+    assert "it may hold more" in records[own["id"]].owners.note
+    assert "it may hold more" not in (records[app["id"]].owners.note or "")  # of another organization: its owners are not here
+    demo = build_demo_snapshot(NOW)
+    agent = next(s for s in demo.service_principals if s.get("sponsors"))
+    agent["owners"] = [{"displayName": "no id"}]
+    records = {e.entity_id: e.record for e in run_scan(demo, now=NOW).entities}
+    assert "it may hold more" in records[agent["id"]].owners.note
+
+
+def test_a_verified_publisher_without_a_name_is_none():
+    demo = build_demo_snapshot(NOW)
+    demo.service_principals[0]["verifiedPublisher"] = {"displayName": " ", "verifiedPublisherId": "1"}
+    assert "verifiedPublisher" not in intake.usable(demo).service_principals[0]
+
+
+def test_an_agent_identity_that_does_not_say_whether_it_is_on_is_told():
+    demo = build_demo_snapshot(NOW)
+    del next(s for s in demo.service_principals if s.get("@odata.type") == "#microsoft.graph.agentIdentity")["accountEnabled"]
+    assert "(accountEnabled)" in "".join(said(run_scan(demo, now=NOW)))
+
+
+def test_an_agent_identity_as_microsoft_documents_it_does_not_make_the_scan_partial():
+    demo = build_demo_snapshot(NOW)
+    demo.service_principals.append({
+        "@odata.type": "#microsoft.graph.agentIdentity", "id": "00000000-0000-4000-8000-0000000000aa", "displayName": "My Agent Identity",
+        "accountEnabled": True, "agentIdentityBlueprintId": "bp", "servicePrincipalType": "ServiceIdentity", "owners": [], "sponsors": []})
+    demo.service_principals.append({k: v for k, v in demo.service_principals[-1].items() if k != "@odata.type"} | {"id": "sp-untyped"})
+    assert not said(run_scan(demo, now=NOW))
+
+
+@pytest.mark.parametrize("secrets", [{}, {"passwordCredentials": None, "keyCredentials": None}])
+def test_the_principal_of_a_blueprint_has_no_secrets_of_its_own(secrets):
+    """Microsoft: "some properties are not applicable and return null or default values", and these two are not in its table."""
+    demo = build_demo_snapshot(NOW)
+    row = {"@odata.type": "#microsoft.graph.agentIdentityBlueprintPrincipal", "id": "sp-bp", "appId": "bp", "displayName": "bp",
+           "accountEnabled": True, "servicePrincipalType": "Application", "appOwnerOrganizationId": demo.tenant_id, "owners": [], **secrets}
+    demo.service_principals.append(row)
+    assert not said(run_scan(demo, now=NOW))
+    del row["appOwnerOrganizationId"]
+    assert "(appOwnerOrganizationId)" in "".join(said(run_scan(demo, now=NOW)))
+
+
+def test_a_value_lost_elsewhere_says_nothing_of_the_owners():
+    demo = build_demo_snapshot(NOW)
+    demo.applications[0]["signInAudience"] = None
+    p = run_scan(demo, now=NOW)
+    assert said(p) and not any(SAYS in (n or "") for e in p.entities for n in (e.record.owners.note, e.record.credentials.note))
+    assert not any(e.raw_metadata.get("owners_unknown") for e in p.entities)
+
+
 def test_a_service_principal_without_its_app_is_told():
     def lose(rows):
         rows[0]["appId"] = None
@@ -404,3 +588,166 @@ def test_a_permission_of_exchange_without_a_name_is_told(monkeypatch):
         p = run_scan(collector.collect())
         assert len(said(p)) == told and ("resource_permissions" in partial_reads(p.metadata.collection_warnings)) == bool(told)
         assert (("NHI-PERM-001", APP_SP) in found(p)) or told
+
+
+SAYS = "Some rows came in a shape that cannot be used: it may hold more."
+
+
+def _without_registration(name):
+    """The demo with the app registration of this identity left out, and the record of its service principal."""
+    demo = build_demo_snapshot(NOW)
+    next(a for a in demo.applications if a["displayName"] == name)["id"] = None
+    p = run_scan(demo, now=NOW)
+    return p, next(e for e in p.entities if e.display_name == name)
+
+
+def test_an_identity_whose_registration_was_left_out_is_not_called_ownerless():
+    p, sp = _without_registration("ci-deploy-pipeline")
+    assert not sp.is_orphaned and not sp.owners and sp.raw_metadata["owners_unknown"] is True
+    assert sp.record.owners.note == sp.record.credentials.note == SAYS
+    assert sp.record.federated_credentials.status.value == "not_read" and SAYS in sp.record.federated_credentials.note
+    r = _Report(p, "Demo")
+    assert r.owner_cell(sp, 100) == "Owners not read" and "owners not read" in r.involved(sp)
+    whole = next(e for e in run_scan(build_demo_snapshot(NOW), now=NOW).entities if e.display_name == "ci-deploy-pipeline")
+    assert "owners_unknown" not in whole.raw_metadata and whole.record.credentials.note is None
+
+
+def test_only_the_identities_of_this_tenant_can_have_lost_a_registration():
+    p, _ = _without_registration("ci-deploy-pipeline")
+    kinds = {(e.raw_metadata.get("servicePrincipalType"), e.raw_metadata.get("is_external_app")) for e in p.entities if e.raw_metadata.get("owners_unknown")}
+    assert kinds == {("Application", False)}
+    assert not any("could not be read" in (e.record.federated_credentials.note or "") for e in p.entities if not e.raw_metadata.get("owners_unknown")
+                   and e.raw_metadata.get("servicePrincipalType") == "Application")
+
+
+def test_the_trusts_and_secrets_of_a_registration_say_when_some_were_not_usable():
+    demo = build_demo_snapshot(NOW)
+    next(rows for rows in demo.app_federated_credentials.values() if rows)[0]["subject"] = 7
+    next(rows for rows in demo.mi_federated_credentials.values() if rows)[0]["subject"] = 7
+    demo.applications[0]["keyCredentials"] = 7
+    records = [e.record for e in run_scan(demo, now=NOW).entities if e.record]
+    assert {i.held_on for r in records if r.federated_credentials.note == SAYS for i in r.federated_credentials.items} == {"application", "managed_identity"}
+    assert next(e.record for e in run_scan(demo, now=NOW).entities if e.entity_id == demo.applications[0]["id"]).credentials.note == SAYS
+
+
+@pytest.mark.parametrize("field, bad", [(f, b) for f in ("appId", "servicePrincipalType", "appOwnerOrganizationId") for b in (7, " ", None, MISSING)])
+def test_an_identity_that_cannot_be_matched_with_its_registration_is_not_called_ownerless(field, bad):
+    """Whatever does not let the scan find the registration, or say what the identity is: no owner and no secret is then "none"."""
+    whole = {e.entity_id: e for e in run_scan(build_demo_snapshot(NOW), now=NOW).entities}
+    for n in range(len(build_demo_snapshot(NOW).service_principals)):
+        demo = build_demo_snapshot(NOW)
+        sp = demo.service_principals[n]
+        if sp["id"] not in whole or not sp.get(field):
+            continue
+        if bad is MISSING:
+            del sp[field]
+        else:
+            sp[field] = bad
+        p = run_scan(demo, now=NOW)
+        e, was = next(e for e in p.entities if e.entity_id == sp["id"]), whole[sp["id"]]
+        assert e.is_orphaned <= was.is_orphaned
+        assert not {f.rule_id for f in p.findings if f.entity_id == sp["id"]} - {f.rule_id for f in whole_findings(sp["id"])} & {"NHI-AGENT-001", "NHI-OWN-001"}
+        if len(e.record.credentials.items) < len(was.record.credentials.items) or len(e.record.owners.items) < len(was.record.owners.items):
+            assert e.raw_metadata["owners_unknown"] is True and MAY_HOLD_MORE in e.record.credentials.note and MAY_HOLD_MORE in e.record.owners.note
+            assert e.record.federated_credentials.status is SectionStatus.NOT_READ
+
+
+def whole_findings(entity_id):
+    return [f for f in run_scan(build_demo_snapshot(NOW), now=NOW).findings if f.entity_id == entity_id]
+
+
+def test_a_managed_identity_that_does_not_say_its_kind():
+    for bad in (7, [], None, MISSING):
+        demo = build_demo_snapshot(NOW)
+        managed = [sp for sp in demo.service_principals if sp.get("servicePrincipalType") == "ManagedIdentity"]
+        trusted = {sp["id"] for sp in managed if (demo.mi_federated_credentials or {}).get(sp["id"])}
+        for sp in managed:
+            sp["alternativeNames"] = bad
+            if bad is MISSING:
+                del sp["alternativeNames"]
+        ids = {sp["id"] for sp in managed}
+        found_ = {e.entity_id: e for e in run_scan(demo, now=NOW).entities if e.entity_id in ids}
+        assert trusted and len(found_) > len(trusted)
+        for i, e in found_.items():
+            section = e.record.federated_credentials
+            if i in trusted:  # Azure says what it is
+                assert section.items and e.raw_metadata["managed_identity_kind"] == "user_assigned"
+            elif i not in demo.mi_federated_credentials:
+                assert section.status is SectionStatus.NOT_READ and "could not be read" in section.note and e.raw_metadata["managed_identity_kind"] is None
+
+
+def test_an_identity_without_a_registration_is_ownerless_when_everything_was_read():
+    demo = build_demo_snapshot(NOW)
+    demo.applications = [a for a in demo.applications if a["displayName"] != "ci-deploy-pipeline"]
+    sp = next(e for e in run_scan(demo, now=NOW).entities if e.display_name == "ci-deploy-pipeline")
+    assert sp.is_orphaned and "owners_unknown" not in sp.raw_metadata
+
+
+def test_a_managed_identity_never_lost_a_registration():
+    demo = build_demo_snapshot(NOW)
+    demo.applications[0]["id"] = None
+    managed = next(s for s in demo.service_principals if s["servicePrincipalType"] == "ManagedIdentity")
+    managed["appOwnerOrganizationId"] = demo.tenant_id
+    assert "owners_unknown" not in next(e for e in run_scan(demo, now=NOW).entities if e.entity_id == managed["id"]).raw_metadata
+
+
+def test_owners_that_were_not_read_do_not_make_an_identity_of_nobody():
+    demo = build_demo_snapshot(NOW)
+    before = {(f.rule_id, f.entity_id) for f in run_scan(demo, now=NOW).findings}
+    owned = [a for a in demo.applications if a["owners"]]
+    for a in owned:
+        a["owners"] = None
+    p = run_scan(demo, now=NOW)
+    ids = {a["id"] for a in owned}
+    assert "(owners)" in "".join(said(p)) and not [e.entity_id for e in p.entities if e.entity_id in ids and e.is_orphaned]
+    assert not {k for k in {(f.rule_id, f.entity_id) for f in p.findings} - before if k[0].startswith("NHI-OWN")}
+
+
+def test_a_condition_of_spaces_is_no_condition_and_not_one_that_was_not_read():
+    chains = lambda d: [(f.rule_id, f.entity_id, f.severity) for f in run_scan(d, now=NOW).findings if "CHAIN" in f.rule_id]  # noqa: E731
+    demo = build_demo_snapshot(NOW)
+    whole = chains(demo)
+    for r in demo.azure_role_assignments:
+        r["condition"] = " "
+    assert whole and chains(demo) == whole
+
+
+@pytest.mark.parametrize("field, title", [
+    ("disable_local_auth", "may accept static API keys from the internet"),
+    ("public_network_access", "accepts static API keys, perhaps from the internet"),
+    ("network_default_action", "accepts static API keys, perhaps from the internet")])
+def test_what_was_not_read_of_an_ai_account_is_not_stated(field, title):
+    demo = build_demo_snapshot(NOW)
+    account = next(a for a in demo.ai_accounts if a["name"] == "oai-finance-copilot")
+    account[field] = 7
+    p = run_scan(demo, now=NOW)
+    found = next(f for f in p.findings if f.rule_id == "NHI-SEC-007" and f.entity_id == account["id"])
+    record = next(e.record for e in p.entities if e.entity_id == account["id"])
+    assert title in found.title and "could not be read" in found.description and "is open, so" not in found.description * (title.count("perhaps"))
+    assert "could not be read" in record.profile.note + record.credentials.note and False in found.evidence.values()
+
+
+def test_an_identity_that_does_not_say_whether_it_is_on_says_so_in_its_record():
+    demo = build_demo_snapshot(NOW)
+    sp = demo.service_principals[0]
+    sp["accountEnabled"] = "yes"
+    record = next(e.record for e in run_scan(demo, now=NOW).entities if e.entity_id == sp["id"])
+    assert "counts as enabled" in record.profile.note
+
+
+def test_the_report_and_the_evidence_do_not_say_enabled_when_it_was_not_read(tmp_path):
+    demo = build_demo_snapshot(NOW)
+    before = run_scan(demo, now=NOW)
+    ids = {f.entity_id for f in before.findings if "account_enabled" in f.evidence}
+    assert ids and all(f.evidence["account_enabled"] is not None for f in before.findings if f.entity_id in ids and "account_enabled" in f.evidence)
+    for sp in demo.service_principals:
+        if sp["id"] in ids:
+            del sp["accountEnabled"]
+    demo.ai_accounts[0]["disable_local_auth"] = "x"
+    p = run_scan(demo, now=NOW)
+    assert all(f.evidence["account_enabled"] is None for f in p.findings if "account_enabled" in f.evidence)
+    unread = [e for e in p.entities if e.raw_metadata.get("enabled_read") is False or e.raw_metadata.get("local_auth_read") is False]
+    assert len(unread) > len(ids)
+    cells = {e.entity_id: _Report(p, "x").status_cell(e) for e in p.entities}
+    assert all(cells[e.entity_id].startswith("Perhaps disabled: not read") for e in unread)
+    assert sum(c.startswith("Perhaps") for c in cells.values()) == len(unread)
