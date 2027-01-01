@@ -19,8 +19,8 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from .models import EntityType, NHIEntity
-from .record import api_key_record, application_record, build_index, service_principal_record
-from .snapshot import TenantSnapshot, parse_graph_datetime
+from .record import api_key_record, application_record, build_index, is_user_assigned, service_principal_record
+from .snapshot import TenantSnapshot, lost, parse_graph_datetime
 
 MICROSOFT_TENANTS = {
     "f8cdef31-a31e-4b4a-93e4-5f571e91255a",  # Microsoft Services
@@ -93,6 +93,16 @@ class Inventory:
     app_entity_by_app_id: dict[str, NHIEntity] = field(default_factory=dict)
 
 
+def _registration_unknown(snap: TenantSnapshot, sp: dict[str, Any]) -> bool:
+    """Of a service principal without an app registration here: whether it may have one, which this scan could not use or could not
+    match. Microsoft writes the type of all of them, and of an application also the appId and the organization that owns it."""
+    kind, owner_org = sp.get("servicePrincipalType"), sp.get("appOwnerOrganizationId")
+    if kind == "ManagedIdentity" or owner_org and owner_org != snap.tenant_id:
+        return False
+    return (not kind or kind == "Application" and not (owner_org and sp.get("appId"))
+            or owner_org == snap.tenant_id and lost(snap.warnings, "app registrations"))
+
+
 def build_inventory(snap: TenantSnapshot) -> Inventory:
     apps_by_app_id = {a["appId"]: a for a in snap.applications}
     signin = snap.signin_activity or {}
@@ -138,6 +148,8 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
             "application_object_id": app["id"] if app else None,
             "sp_credential_count": len(sp.get("passwordCredentials") or []) + len(sp.get("keyCredentials") or []),
         }
+        if app is None and not is_agent_id and _registration_unknown(snap, sp):
+            raw["owners_unknown"] = True  # they are on the app registration
         if signals:
             raw["agent_classification_signals"] = signals
         if is_agent_id:
@@ -149,9 +161,12 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
                 (n for n in sp.get("alternativeNames") or [] if n.startswith("/subscriptions/")), None
             )
             raw["managed_identity_kind"] = (
-                "user_assigned" if any(n == "isExplicit=True" for n in sp.get("alternativeNames") or []) else "system_assigned"
+                "user_assigned" if is_user_assigned(snap, sp) else
+                "system_assigned" if sp.get("alternativeNames") else None  # None: not read
             )
 
+        if "accountEnabled" not in sp:
+            raw["enabled_read"] = False  # is_enabled below is then an assumption
         entities.append(
             NHIEntity(
                 entity_id=sp["id"],
@@ -164,11 +179,12 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
                 owners=owners,
                 raw_metadata=raw,
                 record=service_principal_record(
-                    snap, sp, app, index, is_agent_id=is_agent_id, is_external_app=raw["is_external_app"],
+                    snap, sp, app, index, is_agent_id=is_agent_id, is_external_app=raw["is_external_app"], app_lost="owners_unknown" in raw,
                 ),
             )
         )
 
+    sp_lost = lost(snap.warnings, "service principals") or lost(snap.warnings, "service principals", "appId")
     for app in snap.applications:
         sp = sps_by_app_id.get(app["appId"])
         entities.append(
@@ -189,8 +205,10 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
                     "service_principal_id": sp["id"] if sp else None,
                     "password_credential_count": len(app.get("passwordCredentials") or []),
                     "certificate_credential_count": len(app.get("keyCredentials") or []),
+                    **({"enabled_read": False} if sp and "accountEnabled" not in sp else {}),
+                    **({"service_principal_unknown": True} if sp is None and sp_lost else {}),
                 },
-                record=application_record(snap, app, index, has_local_sp=sp is not None),
+                record=application_record(snap, app, index, has_local_sp=True if sp else None if sp_lost else False),
             )
         )
 
@@ -207,6 +225,9 @@ def build_inventory(snap: TenantSnapshot) -> Inventory:
                     "local_auth_enabled": not account.get("disable_local_auth"),
                     "public_network_access": account.get("public_network_access"),
                     "network_default_action": account.get("network_default_action"),
+                    # Missing, and not null: Azure answered with something that cannot be read (intake.py)
+                    **({} if "disable_local_auth" in account else {"local_auth_read": False}),
+                    **({} if {"public_network_access", "network_default_action"} <= account.keys() else {"network_read": False}),
                 },
                 record=api_key_record(snap, account),
             )

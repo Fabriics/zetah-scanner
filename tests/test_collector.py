@@ -43,20 +43,21 @@ ROUTES = {
     "https://graph.microsoft.com/v1.0/applications?$skiptoken=page2": {"value": []},
     "/v1.0/servicePrincipals": {"value": [
         {"id": GRAPH_SP, "appId": collector.MS_GRAPH_APP_ID, "displayName": "Microsoft Graph",
-         "appOwnerOrganizationId": "f8cdef31-a31e-4b4a-93e4-5f571e91255a", "servicePrincipalType": "Application"},
+         "appOwnerOrganizationId": "f8cdef31-a31e-4b4a-93e4-5f571e91255a", "servicePrincipalType": "Application",
+         "accountEnabled": True, "passwordCredentials": [], "keyCredentials": []},
         {"id": APP_SP, "appId": "app-1", "displayName": "etl-runner", "servicePrincipalType": "Application",
-         "accountEnabled": True, "appOwnerOrganizationId": TENANT, "owners": [],
+         "accountEnabled": True, "appOwnerOrganizationId": TENANT, "owners": [], "passwordCredentials": [], "keyCredentials": [],
          "verifiedPublisher": {"displayName": "Contoso Ltd", "verifiedPublisherId": "1234567", "addedDateTime": None}},
         {"@odata.type": "#microsoft.graph.agentIdentityBlueprintPrincipal", "id": BLUEPRINT_SP, "appId": "bp-1",
          "displayName": "hr-agent-blueprint", "servicePrincipalType": "Application", "appOwnerOrganizationId": TENANT,
-         "owners": [{"id": "u1", "userPrincipalName": "owner@contoso.example"}]},
+         "owners": [{"id": "u1", "userPrincipalName": "owner@contoso.example"}], "accountEnabled": True, "passwordCredentials": [], "keyCredentials": []},
     ]},
     collector.AGENT_IDENTITIES: {"value": [
         {"@odata.type": "#microsoft.graph.agentIdentity", "id": AGENT_SPONSORED, "appId": "ag-1",
-         "displayName": "hr-onboarding", "servicePrincipalType": "ServiceIdentity", "agentIdentityBlueprintId": "bp-1",
+         "displayName": "hr-onboarding", "servicePrincipalType": "ServiceIdentity", "accountEnabled": True, "agentIdentityBlueprintId": "bp-1",
          "appOwnerOrganizationId": TENANT, "owners": []},
         {"@odata.type": "#microsoft.graph.agentIdentity", "id": AGENT_LONELY, "appId": "ag-2",
-         "displayName": "expense-checker", "servicePrincipalType": "ServiceIdentity", "agentIdentityBlueprintId": "bp-1",
+         "displayName": "expense-checker", "servicePrincipalType": "ServiceIdentity", "accountEnabled": True, "agentIdentityBlueprintId": "bp-1",
          "appOwnerOrganizationId": TENANT, "owners": []},
     ]},
     f"/v1.0/servicePrincipals/{AGENT_SPONSORED}/microsoft.graph.agentIdentity/sponsors": {
@@ -477,7 +478,7 @@ def _managed_identity(resource, explicit=False):
     """The routes of a tenant whose managed identity, on ``resource``, holds Application.ReadWrite.All."""
     sps = copy.deepcopy(ROUTES["/v1.0/servicePrincipals"])
     sps["value"].append({"id": MI_SP, "appId": "mi-1", "displayName": "fn-billing", "servicePrincipalType": "ManagedIdentity",
-                         "accountEnabled": True, "appOwnerOrganizationId": TENANT, "owners": [],
+                         "accountEnabled": True, "appOwnerOrganizationId": TENANT, "owners": [], "passwordCredentials": [], "keyCredentials": [],
                          "alternativeNames": [f"isExplicit={explicit}", resource]})
     return {"/v1.0/servicePrincipals": sps, f"/v1.0/servicePrincipals/{GRAPH_SP}/appRoleAssignedTo": {"value": [
         {"id": "ara-1", "principalId": MI_SP, "principalType": "ServicePrincipal", "appRoleId": ROLE_ID}]}}

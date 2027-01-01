@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Container, Optional
 
 from . import signins
+from .intake import APP_FEDERATION, GRAPH_OFFERED, ROLE_DEFINITIONS, SECRETS_LOST, TABLES, UNNAMED_OWNER, Table
 from .models import (
     MAX_AUDIT_EVENTS,
     MAX_LISTED,
@@ -69,11 +70,13 @@ from .snapshot import (
     SRC_SIGN_IN_LOG,
     SRC_SIGNIN_ACTIVITY,
     SRC_SPONSORS,
+    UNUSABLE,
     TenantSnapshot,
     credential_metadata,
     creation_date,
     parse_graph_datetime,
     sign_in_doubt,
+    lost,
 )
 
 READ = SectionStatus.READ
@@ -209,6 +212,27 @@ def _accountable(obj: dict[str, Any], held_on: Optional[str]) -> Accountable:
     )
 
 
+MAY_HOLD_MORE = "Some rows came in a shape that cannot be used: it may hold more."  # programs that read the record look for it
+
+
+_NAMES_LOST = "Some names could not be read: an id stands in their place."
+
+
+def _left_out(snap: TenantSnapshot, read: str, names: Optional[Table] = None) -> str:
+    """``names``: the table that only gives their names to the rows of this read. None of them goes missing with it."""
+    if read not in snap.partial_reads:
+        return ""
+    others = [t.name for t in TABLES if t.read == read and t is not names]
+    only_names = names is not None and not any(w.startswith(f"{UNUSABLE} {name}: ") for w in snap.warnings for name in others)
+    return f" {_NAMES_LOST if only_names else MAY_HOLD_MORE}"
+
+
+def _may_hold_more(*rows: Optional[dict[str, Any]], what: str) -> bool:
+    """Whether one of these rows lost an owner or a secret: the warning says how many, not whose."""
+    return any(SECRETS_LOST in r if what == "secrets" else any(o.get("id") == UNNAMED_OWNER for o in r.get("owners") or [])
+               for r in rows if r)
+
+
 def _credentials(obj: dict[str, Any], held_on: str) -> list[Credential]:
     return [
         Credential(key_id=c["key_id"], kind=c["kind"], display_name=c["display_name"] or None,
@@ -229,7 +253,8 @@ def _app_federation(snap: TenantSnapshot, app: dict[str, Any]) -> FederatedCrede
     if snap.app_federated_credentials is None:
         return FederatedCredentialsSection(status=NOT_READ, note="Federated credentials of app registrations could not be read.")
     return FederatedCredentialsSection(**_read(snap, SRC_FEDERATED_APPS),
-                                       items=_federated(snap.app_federated_credentials.get(app["id"], []), "application"))
+                                       items=_federated(snap.app_federated_credentials.get(app["id"], []), "application"),
+                                       note=_left_out(snap, "app_federated_credentials").strip() or None)
 
 
 def _text(value: Any) -> Optional[str]:
@@ -420,7 +445,7 @@ def _activity(snap: TenantSnapshot, app_id: Optional[str], created: Optional[dat
 
 
 def _credential_use(snap: TenantSnapshot, sp_id: str, app: Optional[dict[str, Any]], creds: list[Credential], *,
-                    is_managed_identity: bool, is_agent_id: bool) -> CredentialUseSection:
+                    is_managed_identity: bool, is_agent_id: bool, secrets_lost: bool) -> CredentialUseSection:
     """What the application signed in with. "Listed" is judged only when every place a credential can be was read, and only on
     sign-ins older than those reads: one added while the scan ran would look like one the application does not have."""
     if is_managed_identity:
@@ -433,14 +458,17 @@ def _credential_use(snap: TenantSnapshot, sp_id: str, app: Optional[dict[str, An
     federated = None if app is None or snap.app_federated_credentials is None else snap.app_federated_credentials.get(app["id"])
     known = {str(c.key_id).lower(): c.kind for c in creds if c.key_id}
     known_federated = {str(f.get("id")).lower() for f in federated or []}
+    trusts = APP_FEDERATION.name
+    all_trusts = (federated is not None and all(str(f.get("id") or "").strip() for f in federated)
+                  and not lost(snap.warnings, trusts) and not lost(snap.warnings, trusts, "id"))
     # an app of another organization, or an agent, signs in with credentials that are not all visible from here
-    whole = app is not None and not is_agent_id and all(c.key_id for c in creds)
+    whole = app is not None and not is_agent_id and all(c.key_id for c in creds) and not secrets_lost
 
     def listed(credential: str, kind: str) -> Optional[bool]:
         if credential in known or credential in known_federated:
             return True
         compared = credential in logged or snap.started_at is not None and reported[credential][1] < snap.started_at
-        if not whole or not compared or kind in (signins.FEDERATED, signins.UNKNOWN) and federated is None:
+        if not whole or not compared or kind in (signins.FEDERATED, signins.UNKNOWN) and not all_trusts:
             return None
         return False
 
@@ -473,9 +501,11 @@ def _credential_use(snap: TenantSnapshot, sp_id: str, app: Optional[dict[str, An
             "Networks and addresses were not read." if log is None else None))
 
 
-def application_record(snap: TenantSnapshot, app: dict[str, Any], index: RecordIndex, has_local_sp: bool) -> IdentityRecord:
-    """Record of an app registration (application object)."""
-    owner_note = None if snap.owner_status_read else _OWNER_STATUS_NOT_READ
+def application_record(snap: TenantSnapshot, app: dict[str, Any], index: RecordIndex, has_local_sp: Optional[bool]) -> IdentityRecord:
+    """Record of an app registration (application object). ``has_local_sp`` is None when its service principal may be one that was
+    not usable."""
+    owner_note = _join(None if snap.owner_status_read else _OWNER_STATUS_NOT_READ,
+                       MAY_HOLD_MORE if _may_hold_more(app, what="owners") else None)
     not_here = NOT_APPLICABLE, _ON_SERVICE_PRINCIPAL
     return IdentityRecord(
         profile=ProfileSection(
@@ -489,7 +519,8 @@ def application_record(snap: TenantSnapshot, app: dict[str, Any], index: RecordI
         owners=OwnersSection(**_read(snap, SRC_APPLICATIONS), note=owner_note,
                              items=[_accountable(o, "application") for o in app.get("owners") or []]),
         sponsors=SponsorsSection(status=NOT_APPLICABLE),
-        credentials=CredentialsSection(**_read(snap, SRC_APPLICATIONS), items=_credentials(app, "application")),
+        credentials=CredentialsSection(**_read(snap, SRC_APPLICATIONS), items=_credentials(app, "application"),
+                                       note=MAY_HOLD_MORE if _may_hold_more(app, what="secrets") else None),
         federated_credentials=_app_federation(snap, app),
         graph_permissions=GraphPermissionsSection(status=not_here[0], note=not_here[1]),
         delegated_permissions=DelegatedPermissionsSection(status=not_here[0], note=not_here[1]),
@@ -499,7 +530,8 @@ def application_record(snap: TenantSnapshot, app: dict[str, Any], index: RecordI
                                                                    "see its record."),
         activity=_activity(
             snap, app.get("appId"), parse_graph_datetime(app.get("createdDateTime")),
-            None if has_local_sp else "No service principal in this tenant: it signs in to other tenants only.",
+            {True: None, None: "Whether it has a service principal in this tenant could not be read.",
+             False: "No service principal in this tenant: it signs in to other tenants only."}[has_local_sp],
         ),
         audit_trail=_audit_trail(snap, index, app["id"]),
         credential_use=CredentialUseSection(status=NOT_APPLICABLE, note="It signs in as its service principal: see its record."),
@@ -510,20 +542,23 @@ def api_key_record(snap: TenantSnapshot, account: dict[str, Any]) -> IdentityRec
     """Record of an Azure OpenAI or AI Services account seen as what its keys are: a shared static identity."""
     na = lambda note: {"status": NOT_APPLICABLE, "note": note}  # noqa: E731
     keys_live = not account.get("disable_local_auth")
-    reach = ("public network access enabled" if account.get("public_network_access") != "Disabled" else "public network access disabled")
+    reach = "public network access " + ("could not be read" if "public_network_access" not in account else
+                                        "disabled" if account["public_network_access"] == "Disabled" else "enabled")
+    default = ("could not be read" if "network_default_action" not in account else account["network_default_action"] or "not set")
     return IdentityRecord(
         profile=ProfileSection(**_read(snap, SRC_AI_ACCOUNTS),
                                description=f"{account.get('kind')} account in {account.get('location')}",
                                note=f"Endpoint {account.get('endpoint') or 'not stated'}; {reach}; "
-                                    f"network default action {account.get('network_default_action') or 'not set'}."),
+                                    f"network default action {default}."),
         owners=OwnersSection(**na("Azure resources have no owner field: accountability comes from tags or role assignments.")),
         sponsors=SponsorsSection(status=NOT_APPLICABLE),
         credentials=CredentialsSection(
             **_read(snap, SRC_AI_ACCOUNTS),
             items=[Credential(kind="api_key", display_name=k, held_on="resource") for k in ("key1", "key2")] if keys_live else [],
-            note=("Two account keys accept requests while local authentication is enabled. Their values and age are never "
-                  "read." if keys_live else "Local authentication is disabled: the account keys cannot authenticate."),
-        ),
+            note="Two account keys accept requests while local authentication is enabled. Their values and age are never read."
+            if keys_live else "Local authentication is disabled: the account keys cannot authenticate.",
+        ) if "disable_local_auth" in account else CredentialsSection(  # listed, they would look like new keys the day after
+            status=NOT_READ, note="Whether local authentication is disabled could not be read: if it is not, two account keys accept requests."),
         federated_credentials=FederatedCredentialsSection(**na("Not applicable to resource keys.")),
         graph_permissions=GraphPermissionsSection(**na("Not applicable to resource keys.")),
         delegated_permissions=DelegatedPermissionsSection(**na("Not applicable to resource keys.")),
@@ -536,6 +571,11 @@ def api_key_record(snap: TenantSnapshot, account: dict[str, Any]) -> IdentityRec
     )
 
 
+def is_user_assigned(snap: TenantSnapshot, sp: dict[str, Any]) -> bool:
+    """A managed identity: as its names say, or as Azure does, which lists the trusts of the user-assigned ones only."""
+    return "isExplicit=True" in (sp.get("alternativeNames") or []) or sp["id"] in (snap.mi_federated_credentials or {})
+
+
 def service_principal_record(
     snap: TenantSnapshot,
     sp: dict[str, Any],
@@ -544,8 +584,10 @@ def service_principal_record(
     *,
     is_agent_id: bool,
     is_external_app: bool,
+    app_lost: bool,
 ) -> IdentityRecord:
-    """Record of a service principal: the identity that signs in and holds permissions and roles."""
+    """Record of a service principal: the identity that signs in and holds permissions and roles. ``app_lost``: it may have an app
+    registration that this scan could not use, or could not match: what the registration holds is then not known."""
     sp_source = SRC_AGENT_IDENTITIES if is_agent_id else SRC_SERVICE_PRINCIPALS
     directory = (sp_source, SRC_APPLICATIONS) if app else (sp_source,)
     is_managed_identity = sp.get("servicePrincipalType") == "ManagedIdentity"
@@ -575,11 +617,15 @@ def service_principal_record(
     elif is_external_app:
         cred_note = "Credentials on the publisher's app registration are not visible from this tenant."
 
+    def more(what: str) -> Optional[str]:
+        return MAY_HOLD_MORE if app_lost or _may_hold_more(sp, app, what=what) else None
+
     sp_id = sp["id"]
-    user_assigned = any(n == "isExplicit=True" for n in sp.get("alternativeNames") or [])
     if app:
         federation = _app_federation(snap, app)
-    elif is_managed_identity and not user_assigned:
+    elif is_managed_identity and not sp.get("alternativeNames") and not is_user_assigned(snap, sp):
+        federation = FederatedCredentialsSection(status=NOT_READ, note="Whether it is a user-assigned managed identity could not be read.")
+    elif is_managed_identity and not is_user_assigned(snap, sp):
         federation = FederatedCredentialsSection(
             status=NOT_APPLICABLE, note="Only user-assigned managed identities can hold federated credentials.")
     elif is_managed_identity:
@@ -587,10 +633,13 @@ def service_principal_record(
                       if snap.mi_federated_credentials is None
                       or "mi_federated_credentials" in snap.partial_reads and sp_id not in snap.mi_federated_credentials else
                       FederatedCredentialsSection(**_read(snap, SRC_FEDERATED_MI),
-                                                  items=_federated(snap.mi_federated_credentials.get(sp_id, []), "managed_identity")))
+                                                  items=_federated(snap.mi_federated_credentials.get(sp_id, []), "managed_identity"),
+                                                  note=_left_out(snap, "mi_federated_credentials").strip() or None))
     elif is_agent_id:
         federation = FederatedCredentialsSection(
             status=NOT_READ, note="Agent ID identities authenticate through their blueprint, whose credentials are not read yet.")
+    elif app_lost:
+        federation = FederatedCredentialsSection(status=NOT_READ, note=f"Its app registration could not be read. {MAY_HOLD_MORE}")
     else:
         federation = FederatedCredentialsSection(
             status=NOT_APPLICABLE, note="Federated credentials live on the app registration, in the publisher's tenant.")
@@ -601,7 +650,8 @@ def service_principal_record(
         perms = GraphPermissionsSection(
             **_read(snap, SRC_GRAPH_PERMISSIONS), items=index.graph_permissions.get(sp_id, []),
             note="Application permissions on Microsoft Graph only. Those on Exchange Online and SharePoint Online are "
-                 "read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read.",
+                 "read for third-party apps (NHI-PERM-004) but not listed here yet; other APIs are not read."
+                 + _left_out(snap, "graph_permissions", GRAPH_OFFERED),
         )
     if snap.delegated_permission_grants is None:
         consents = DelegatedPermissionsSection(status=NOT_READ, note="Delegated permission grants could not be read.")
@@ -617,21 +667,22 @@ def service_principal_record(
                        "own access, which this scan does not evaluate.",
                        "Which administrator consented for every user is not in the grant: the audit trail names them only while the "
                        "log still has it." if for_all else None,
-                       missing),
+                       missing, _left_out(snap, "delegated_grants").strip()),
         )
     if snap.directory_role_assignments is None:
         roles = DirectoryRolesSection(status=NOT_READ, note="Entra directory role assignments could not be read.")
     else:
         roles = DirectoryRolesSection(
             **_read(snap, SRC_DIRECTORY_ROLES), items=index.directory_roles.get(sp_id, []),
-            note="Direct assignments only: roles held through groups and PIM eligibility are not read yet.",
+            note="Direct assignments only: roles held through groups and PIM eligibility are not read yet."
+                 + _left_out(snap, "directory_roles", ROLE_DEFINITIONS),
         )
     if snap.azure_role_assignments is None:
         azure = AzureRolesSection(status=NOT_READ, note="Azure RBAC was not scanned or could not be read.")
     else:
         azure = AzureRolesSection(
             **_read(snap, SRC_AZURE_RBAC), items=index.azure_roles.get(sp_id, []),
-            note="Some subscriptions could not be read: this identity may hold more roles there."
+            note="Some subscriptions, or some assignments, could not be read: this identity may hold more roles there."
                  if "azure_role_assignments" in snap.partial_reads else None)
 
     return IdentityRecord(
@@ -641,12 +692,14 @@ def service_principal_record(
             notes=sp.get("notes"),
             sign_in_audience=(app or {}).get("signInAudience"),
             publisher_domain=(app or {}).get("publisherDomain"),
-            note=None if snap.owner_status_read else _PROFILE_PARTIAL,
+            note=_join(None if snap.owner_status_read else _PROFILE_PARTIAL,
+                       None if "accountEnabled" in sp else "Whether it is enabled could not be read: it counts as enabled."),
         ),
         owners=OwnersSection(**_read(snap, *directory), items=owners,
-                             note=_join(by_design, None if snap.owner_status_read else _OWNER_STATUS_NOT_READ)),
+                             note=_join(by_design, None if snap.owner_status_read else _OWNER_STATUS_NOT_READ,
+                                        None if by_design else more("owners"))),
         sponsors=sponsors,
-        credentials=CredentialsSection(**_read(snap, *directory), items=creds, note=cred_note),
+        credentials=CredentialsSection(**_read(snap, *directory), items=creds, note=_join(cred_note, more("secrets"))),
         federated_credentials=federation,
         graph_permissions=perms,
         delegated_permissions=consents,
@@ -655,5 +708,6 @@ def service_principal_record(
         assignments=_assignments(snap, sp, sp_source, is_managed_identity=is_managed_identity, is_agent_id=is_agent_id),
         activity=_activity(snap, sp.get("appId"), parse_graph_datetime((app or {}).get("createdDateTime"))),
         audit_trail=_audit_trail(snap, index, sp_id),
-        credential_use=_credential_use(snap, sp_id, app, creds, is_managed_identity=is_managed_identity, is_agent_id=is_agent_id),
+        credential_use=_credential_use(snap, sp_id, app, creds, is_managed_identity=is_managed_identity, is_agent_id=is_agent_id,
+                                       secrets_lost=_may_hold_more(sp, app, what="secrets")),
     )

@@ -330,7 +330,8 @@ def _access_lines(e: NHIEntity, now: datetime, azure_partial: bool = False) -> l
         return ["-"]
     if e.entity_type is EntityType.API_KEY:
         live = e.raw_metadata.get("local_auth_enabled")
-        return [f"{e.raw_metadata.get('kind')} account keys", "2 static keys accept requests" if live else "Keys disabled"]
+        return [f"{e.raw_metadata.get('kind')} account keys", "Keys disabled" if not live else
+                "2 static keys accept requests" if e.raw_metadata.get("local_auth_read", True) else "2 static keys, perhaps disabled: not read"]
     if e.entity_type is EntityType.APP_REGISTRATION:
         parts = ["Access: see its service principal"]
     else:
@@ -366,6 +367,11 @@ def _access_lines(e: NHIEntity, now: datetime, azure_partial: bool = False) -> l
     elif federated.items:
         parts[-1] = (parts[-1] + ", " if creds or parts[-1] != "No credentials" else "") + f"{len(federated.items)} federated"
     return parts
+
+
+def _owner_not_read(e: NHIEntity) -> Optional[str]:
+    return ("Sponsors not read" if e.raw_metadata.get("sponsors_unknown") is True else
+            "Owners not read" if e.raw_metadata.get("owners_unknown") is True else None)
 
 
 def _accountable(e: NHIEntity) -> tuple[list[str], list[str], list[str]]:
@@ -1079,7 +1085,7 @@ class _Report:
             or (f.rule_id == "NHI-PERM-003" and f.severity is Severity.CRITICAL)
         }
         takeover_read = (self.permissions_known and self.roles_known and self.azure_known
-                         and "azure_role_assignments" not in self.partial)
+                         and not self.partial & {"azure_role_assignments", "graph_permissions", "directory_roles", "service_principals"})
         metrics = [
             (str(sc.total_entities), "Non-human identities"),
             (str(sc.orphaned_identities), "Orphaned (no owner)"),
@@ -1338,15 +1344,16 @@ class _Report:
             return not self.partial - {"ai_accounts", "sponsors", "sign_ins"}
         needs = {"azure": {"azure_role_assignments"}, "ai_accounts": {"ai_accounts"},
                  "federation": {"app_federated_credentials", "mi_federated_credentials"},
-                 "signin": {"sign_ins"}}.get(rule.requires or "", set())
+                 "signin": {"sign_ins"}, "graph_permissions": {"graph_permissions"}, "directory_roles": {"directory_roles"},
+                 "delegated_grants": {"delegated_grants"}}.get(rule.requires or "", set())
         if rule.rule_id == VENDOR_RULE:
-            needs = {"resource_permissions"}
+            needs = {"resource_permissions", "graph_permissions"}
         elif rule.category in (FindingCategory.AI_AGENT_GOVERNANCE, FindingCategory.EXCESSIVE_GRAPH_PERMISSIONS,
                                FindingCategory.AZURE_RBAC_PRIVILEGE):  # agents hold permissions and roles too
             needs = needs | {"agent_identities"}
         if rule.rule_id == "NHI-AGENT-001":
             needs = needs | {"sponsors"}
-        return not self.partial & needs
+        return not self.partial & (needs | {"applications", "service_principals"})
 
     def owner_cell(self, e: NHIEntity, width: float) -> str:
         if e.is_orphaned:
@@ -1354,7 +1361,7 @@ class _Report:
         if e.owners:
             off = len(_accountable(e)[1])
             return _name_lines(e.owners, width) + (f"<br/><b>{_plural(off, 'account')} disabled</b>" if off else "")
-        return "Sponsors not read" if e.raw_metadata.get("sponsors_unknown") is True else "None, by design"
+        return _owner_not_read(e) or "None, by design"
 
     def involved(self, e: NHIEntity) -> str:
         """Who is involved, in one line: the identity, its kind, who answers for it, its last sign-in."""
@@ -1362,8 +1369,7 @@ class _Report:
         if not e.is_orphaned and (active or off or things):
             owner = f"owner <b>{_t(_names([*active, *(f'{n} (account disabled)' for n in off), *things]))}</b>"
         else:
-            owner = ("<b>no owner</b>" if e.is_orphaned else
-                     "sponsors not read" if e.raw_metadata.get("sponsors_unknown") is True else "no owner by design")
+            owner = "<b>no owner</b>" if e.is_orphaned else (_owner_not_read(e) or "no owner by design").lower()
         seen = {"seen": f"last sign-in {_date(e.last_sign_in)}", "never": "no sign-in recorded",
                 "elsewhere": "no service principal in this tenant", "not_read": "sign-ins not read"}[self.activity(e)]
         if self.doubt(e):
@@ -1376,7 +1382,7 @@ class _Report:
     def activity(self, e: NHIEntity) -> str:
         """What is known of its sign-ins: "seen", "never", "elsewhere" (they happen in other tenants) or "not_read"."""
         if e.entity_type is EntityType.APP_REGISTRATION and not e.raw_metadata.get("service_principal_id"):
-            return "elsewhere"
+            return "not_read" if e.raw_metadata.get("service_principal_unknown") else "elsewhere"
         # the sign-in report is keyed by application: without an app id there is nothing to look up
         if not self.signins_known or e.entity_type is EntityType.API_KEY or not e.app_id:
             return "not_read"
@@ -1417,6 +1423,8 @@ class _Report:
         raw = e.raw_metadata
         if raw.get("sponsors_unknown") is True:
             return "Its sponsors were not read: find out who answers for it before you change it."
+        if raw.get("owners_unknown") is True:
+            return "Its app registration could not be read, and its owners with it: find out who answers for it before you change it."
         if raw.get("is_microsoft_first_party") is True and raw.get("servicePrincipalType") != "ManagedIdentity":
             return "This is a Microsoft service, with no owner here: decide with whoever administers the tenant."
         if raw.get("is_external_app") is True and raw.get("servicePrincipalType") != "ManagedIdentity":
@@ -1611,7 +1619,9 @@ class _Report:
         return out
 
     def status_cell(self, e: NHIEntity) -> str:
-        return f"{'Enabled' if e.is_enabled else '<b>Disabled</b>'}<br/>Last sign-in {self.last_seen(e)}"
+        read = e.raw_metadata.get("enabled_read", True) and e.raw_metadata.get("local_auth_read", True)
+        status = "<b>Disabled</b>" if not e.is_enabled else "Enabled" if read else "Perhaps disabled: not read"
+        return f"{status}<br/>Last sign-in {self.last_seen(e)}"
 
     def methodology(self) -> list[Flowable]:
         md = self.md
@@ -1633,13 +1643,13 @@ class _Report:
              self.para(ok, "cell")],
             [self.para("Microsoft Graph: permissions", "cellb"),
              self.para("Application permissions on Microsoft Graph", "cell"),
-             self.para(ok if self.permissions_known else ko, "cell")],
+             self.para(ko if not self.permissions_known else "Partly read" if "graph_permissions" in self.partial else ok, "cell")],
             [self.para("Microsoft Graph: consents", "cellb"),
              self.para("Delegated permissions consented to client apps, for all users or per user", "cell"),
-             self.para(ok if self.consents_known else ko, "cell")],
+             self.para(ko if not self.consents_known else "Partly read" if "delegated_grants" in self.partial else ok, "cell")],
             [self.para("Microsoft Graph: roles", "cellb"),
              self.para("Entra directory role assignments, directly to service principals", "cell"),
-             self.para(ok if self.roles_known else ko, "cell")],
+             self.para(ko if not self.roles_known else "Partly read" if "directory_roles" in self.partial else ok, "cell")],
             [self.para("Microsoft Graph: sign-in activity", "cellb"),
              self.para("Last sign-in per service principal (servicePrincipalSignInActivities; requires "
                        "AuditLog.Read.All and Entra ID P1)", "cell"),

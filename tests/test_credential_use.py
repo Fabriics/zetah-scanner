@@ -90,6 +90,36 @@ def test_a_credential_the_application_does_not_have_stands_first(tenant):
     assert section.sources == [SRC_SIGN_IN_LOG] and section.log_until - section.log_since == timedelta(hours=24)
 
 
+@pytest.mark.parametrize("field", ["passwordCredentials", "keyCredentials"])
+@pytest.mark.parametrize("bad", [7, None, ["x"], [{"keyId": 7, "startDateTime": "2026-01-01T00:00:00Z", "endDateTime": "2027-01-01T00:00:00Z"}]])
+def test_a_secret_that_could_not_be_read_may_be_the_one_used(tenant, field, bad):
+    """Only for the application that lost it: another one still says that it does not have the credential it used."""
+    other = next(a["displayName"] for a in tenant.lists["/v1.0/applications"] if a["displayName"] != "payments-api" and sp_named(tenant, a["displayName"]))
+    tenant.lists[REPORT] = []
+    tenant.sign_ins = [sign_in(tenant, KEY, 3), sign_in(tenant, KEY, 3, name=other, n=1)]
+    for holder in (app_of, sp_of):
+        held = holder(tenant)
+        before, held[field] = held[field], bad
+        payload = scan()[1]
+        assert use(payload).items[0].listed is None and use(payload, other).items[0].listed is False
+        held[field] = before
+    assert use(scan()[1]).items[0].listed is False
+
+
+def sp_named(graph, name):
+    return any(s["displayName"] == name and s.get("servicePrincipalType") == "Application" for s in graph.lists["/v1.0/servicePrincipals"])
+
+
+def test_a_trust_that_could_not_be_read_may_be_the_one_used(tenant):
+    app, fic = app_of(tenant), "bbbbbbbb-0000-4000-8000-000000000009"
+    tenant.lists[REPORT] = []
+    tenant.sign_ins = [sign_in(tenant, None, 2, federatedCredentialId=fic, clientCredentialType="federatedIdentityCredential")]
+    for rows, listed in (([], False), (["x"], None), ([{"id": 7, "name": "x", "issuer": "https://i.example", "subject": "s", "audiences": []}], None),
+                         *(([{"id": i, "name": "x", "issuer": "https://i.example", "subject": "s", "audiences": []}], None) for i in (None, " "))):
+        tenant.fic[app["id"]] = rows
+        assert use(scan()[1]).items[0].listed is listed
+
+
 def test_the_log_is_read_only_when_asked_for(tenant):
     tenant.sign_ins = [sign_in(tenant)]
     asked = []

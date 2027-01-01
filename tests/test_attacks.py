@@ -826,10 +826,12 @@ def _azure_scan(monkeypatch, listings, *, identity=None, answers=None):
     monkeypatch.setitem(sys.modules, "azure.identity", types.SimpleNamespace(DefaultAzureCredential=lambda **_k: _Cred()))
     left = list(listings)
     sps = [{"id": "sp-graph", "appId": collector.MS_GRAPH_APP_ID, "displayName": "Microsoft Graph",
-            "servicePrincipalType": "Application"}]
+            "servicePrincipalType": "Application", "accountEnabled": True, "appOwnerOrganizationId": "ms",
+            "passwordCredentials": [], "keyCredentials": []}]
     if identity is not None:
         sps.append({"id": "sp-mi", "appId": "mi", "displayName": "fn", "servicePrincipalType": "ManagedIdentity",
-                    "accountEnabled": True, "appOwnerOrganizationId": _AZ_TENANT, "alternativeNames": identity})
+                    "accountEnabled": True, "appOwnerOrganizationId": _AZ_TENANT, "alternativeNames": identity,
+                    "passwordCredentials": [], "keyCredentials": []})
 
     def get(_self, url, _params=None):
         if url == "/subscriptions":

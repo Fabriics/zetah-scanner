@@ -514,6 +514,7 @@ class NHIEntity(_Contract):
             or self.raw_metadata.get("is_microsoft_first_party") is True
             or self.raw_metadata.get("is_external_app") is True
             or self.raw_metadata.get("sponsors_unknown") is True
+            or self.raw_metadata.get("owners_unknown") is True  # not read is not "nobody"
             or self.raw_metadata.get("is_azure_resource") is True  # Azure resources have no owner field
         )
         orphaned = not self.owners and not ownerless_by_design

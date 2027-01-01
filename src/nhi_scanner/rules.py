@@ -15,7 +15,7 @@ from functools import lru_cache
 from collections import defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 from .commands import SIGN_IN_SCOPES, quiet, safe_remediation
 from .inventory import Inventory
@@ -149,11 +149,12 @@ _SCOPE_NAMES = {n.lower(): n for n in DELEGATED_READ_SCOPES | DELEGATED_ACTION_S
 # the whole name, whether it hands over content or the user's power over the tenant, the severity, and the words for it.
 # Names from Microsoft Graph's permissions reference; the first pattern that matches wins. Permissions limited to what a
 # user picks, to the app's own folder or to basic properties are left out by the patterns, and listed as not judged.
+_SEND_MAIL, _MAIL_RULES, _WRITE_TEAMS = "send mail in their name", "change their mailbox rules, forwarding included", "write in Teams in their name"
 _MAIL_SCOPES = (
     (r"(Mail|Mail-Advanced)\.(Read|ReadWrite)(\.Shared)?|MailboxItem\.(Read|ReadWrite|Export|ImportExport)"
      r"|(IMAP|POP|EWS|EAS)\.AccessAsUser\.All|full_access_as_user", "user_data", Severity.HIGH, "read their mail"),
-    (r"Mail\.Send(\.Shared)?|SMTP\.Send", "user_data", Severity.HIGH, "send mail in their name"),
-    (r"MailboxSettings\.ReadWrite", "user_data", Severity.HIGH, "change their mailbox rules, forwarding included"),
+    (r"Mail\.Send(\.Shared)?|SMTP\.Send", "user_data", Severity.HIGH, _SEND_MAIL),
+    (r"MailboxSettings\.ReadWrite", "user_data", Severity.HIGH, _MAIL_RULES),
     (r"Calendars\.(Read|ReadWrite)(\.Shared|\.All)?", "user_data", Severity.MEDIUM, "read their calendars"),
     (r"Contacts\.(Read|ReadWrite)(\.Shared|\.All)?", "user_data", Severity.MEDIUM, "read their contacts"),
 )
@@ -163,7 +164,7 @@ _CONSENT_REACH: dict[str, tuple[tuple[str, str, Severity, str], ...]] = {
         (r"Files\.(Read|ReadWrite)(\.All)?|Sites\.(Read|ReadWrite|Manage|FullControl)\.All", "user_data", Severity.HIGH,
          "open the files and sites they can open"),
         (r"(Chat|ChatMessage|ChannelMessage)\.(Read|ReadWrite)(\.All)?", "user_data", Severity.HIGH, "read their Teams messages"),
-        (r"(ChatMessage|ChannelMessage)\.(Send|Edit)", "user_data", Severity.HIGH, "write in Teams in their name"),
+        (r"(ChatMessage|ChannelMessage)\.(Send|Edit)", "user_data", Severity.HIGH, _WRITE_TEAMS),
         (r"(OnlineMeetingTranscript|OnlineMeetingRecording|OnlineMeetingAiInsight|CallTranscripts|CallRecordings|CallAiInsights)"
          r"\.Read\.All", "user_data", Severity.HIGH, "read what was said in their meetings"),
         (r"OnlineMeetingArtifact\.Read\.All", "user_data", Severity.MEDIUM, "read who attended their meetings"),
@@ -205,6 +206,22 @@ _REACHES_FAR, _ADMIN_POWER = (re.compile("|".join(
     ("" if app_id == MS_GRAPH_APP_ID else re.escape(_CONSENT_APIS[app_id] + " ")) + f"(?:{pattern})"
     for app_id, reach in _CONSENT_REACH.items() for pattern, impact, sev, _ in reach if sev is Severity.HIGH and impact in impacts),
     re.IGNORECASE) for impacts in (("user_data", "user_power"), ("user_power",)))
+# NHI-AGENT-006, by the same names: those of the table that let an app read content, and those that let it send content out. Exchange
+# Web Services and ActiveSync give the whole mailbox, sending included; IMAP and POP cannot send. MailboxSettings.ReadWrite cannot send
+# either, but a rule it creates forwards the mail that arrives: it is a way out for mail only. Group.Read.All reads "calendar,
+# conversations, files, and other group content", and Group.ReadWrite.All forwards a conversation to any address
+# (https://learn.microsoft.com/graph/api/post-forward). Sharing a file or inviting someone to an event is not counted as sending.
+_READS_CONTENT = re.compile("|".join(
+    ("" if app_id == MS_GRAPH_APP_ID else re.escape(_CONSENT_APIS[app_id] + " ")) + f"(?:{pattern})"
+    for app_id, reach in _CONSENT_REACH.items() for pattern, impact, sev, why in reach
+    if sev is Severity.HIGH and impact == "user_data" and why not in (_SEND_MAIL, _MAIL_RULES, _WRITE_TEAMS))
+    + "|" + re.escape(_CONSENT_APIS[SHAREPOINT_ONLINE_APP_ID]) + r" AllSites\.FullControl|Group\.(Read|ReadWrite)\.All", re.IGNORECASE)
+_EXCHANGE = f"({re.escape(_CONSENT_APIS[EXCHANGE_ONLINE_APP_ID])} )?"
+_READS_MAIL = re.compile(f"{_EXCHANGE}(?:{_MAIL_SCOPES[0][0]})", re.IGNORECASE)
+_MAIL_RULE = re.compile(rf"{_EXCHANGE}MailboxSettings\.ReadWrite", re.IGNORECASE)
+_SENDS_CONTENT = re.compile(
+    rf"{_EXCHANGE}(Mail\.Send(\.Shared)?|SMTP\.Send|(EWS|EAS)\.AccessAsUser\.All|full_access_as_user)"
+    r"|Chat\.ReadWrite|(ChatMessage|ChannelMessage)\.Send|(Group-Conversation|Group)\.ReadWrite\.All", re.IGNORECASE)
 _SCOPE_WRITES = re.compile(r"write|send|edit|update|creds|enable|manage|fullcontrol|accessasuser|full_access|import|user_impersonation|privileged", re.IGNORECASE)
 _ONLY_SIGN_IN = {s.lower() for s in SIGN_IN_SCOPES}  # not worth a line
 _FEW_USERS = 100  # an app only so many users can sign in to, assigned one by one, is one level lower
@@ -1030,15 +1047,21 @@ def ai_account_key_auth(ctx: RuleContext) -> list[SecurityFinding]:
         public = meta.get("public_network_access") != "Disabled" and meta.get("network_default_action") != "Deny"
         readers = _key_readers(ctx, meta["resource_id"])
         name = entity.display_name.removesuffix(" (keys)")
+        known, network = meta.get("local_auth_read", True), meta.get("network_read", True)
+        anywhere = "" if not public else " from the internet" if network else ", perhaps from the internet"
         out.append(ctx.finding(
             entity, "NHI-SEC-007",
             category=FindingCategory.SECRET_HYGIENE,
             severity=Severity.HIGH if public else Severity.MEDIUM,
-            title=f"{meta.get('kind')} account accepts static API keys" + (" from the internet" if public else ""),
+            title=f"{meta.get('kind')} account {'accepts' if known else 'may accept'} static API keys{anywhere}",
             description=(
-                f"'{name}' has local authentication enabled: two account keys accept requests with no identity behind "
-                "them, no owner and no expiry." + (" Public network access is open, so a copied key works from anywhere."
-                                                   if public else " Network access is restricted, which limits where a key works.")
+                (f"'{name}' has local authentication enabled" if known else
+                 f"Whether local authentication is disabled on '{name}' could not be read, so it is treated as enabled")
+                + f": {'' if known else 'if it is not, '}two account keys accept requests with no identity behind "
+                "them, no owner and no expiry."
+                + (" Network access is restricted, which limits where a key works." if not public else
+                   " Public network access is open, so a copied key works from anywhere." if network else
+                   " Which networks can reach it could not be read whole, so it is treated as open to all of them.")
                 + (f" {len(readers)} non-human identit{'y' if len(readers) == 1 else 'ies'} can read the keys." if readers else "")
             ),
             attack_path_context=(
@@ -1055,7 +1078,8 @@ def ai_account_key_auth(ctx: RuleContext) -> list[SecurityFinding]:
                 "# Enforce it everywhere with the Azure Policy 'Azure AI Services resources should have key access disabled'.",
             ]),
             evidence={"kind": meta.get("kind"), "endpoint": meta.get("endpoint"), "public_network_access": meta.get("public_network_access"),
-                      "network_default_action": meta.get("network_default_action"), "key_readers": readers},
+                      "network_default_action": meta.get("network_default_action"), "key_readers": readers,
+                      **({} if known else {"local_auth_read": False}), **({} if network else {"network_read": False})},
         ))
     return out
 
@@ -1412,7 +1436,7 @@ def third_party_tenant_wide_access(ctx: RuleContext) -> list[SecurityFinding]:
                 "permissions": [{k: (v.value if isinstance(v, Severity) else v) for k, v in p.items() if k != "why"}
                                 for p in perms],
                 "write_permissions": writes,
-                "account_enabled": entity.is_enabled,
+                "account_enabled": entity.is_enabled if entity.raw_metadata.get("enabled_read", True) else None,  # None: not read
                 "last_sign_in": _iso(entity.last_sign_in),
                 "sign_in_read": ctx.snap.signin_activity is not None and entity.app_id not in ctx.snap.signin_unreadable,
                 "other_apps_from_vendor": siblings,
@@ -1589,7 +1613,7 @@ def third_party_consented_for_every_user(ctx: RuleContext) -> list[SecurityFindi
                 "device_mail_client": on_device,  # why the severity is one level lower, when it is
                 "permissions_not_judged": others[:_LISTED],
                 "permissions_not_judged_count": len(others),
-                "account_enabled": entity.is_enabled,
+                "account_enabled": entity.is_enabled if entity.raw_metadata.get("enabled_read", True) else None,  # None: not read
                 "last_sign_in": _iso(entity.last_sign_in),
                 "sign_in_read": ctx.snap.signin_activity is not None and entity.app_id not in ctx.snap.signin_unreadable,
                 "other_apps_from_vendor": siblings,
@@ -1899,11 +1923,55 @@ class _ConsentPath:
     grants: list[dict[str, Any]]
     for_all: list[str]  # the relevant scopes consented for every user, also when others only for some
     some: int  # users on the path who have a relevant scope that is not for every user
+    held: list[frozenset[str]]  # the different sets of scopes that pass the test, each held by at least one user
 
 
 @lru_cache(maxsize=None)
 def _opens_data(scope: str) -> bool:
-    return scope in DELEGATED_READ_SCOPES or scope in DELEGATED_ACTION_SCOPES or bool(_REACHES_FAR.fullmatch(scope))
+    return scope in DELEGATED_READ_SCOPES or scope in DELEGATED_ACTION_SCOPES or bool(_REACHES_FAR.fullmatch(scope)) or _reads(scope)
+
+
+@lru_cache(maxsize=None)
+def _reads(scope: str) -> bool:
+    return bool(_READS_CONTENT.fullmatch(scope))
+
+
+@lru_cache(maxsize=None)
+def _sends(scope: str) -> bool:
+    return bool(_SENDS_CONTENT.fullmatch(scope))
+
+
+_EWS = re.compile(r"\bEWS\.", re.IGNORECASE)
+
+
+def _read_and_send(scopes: Iterable[str]) -> tuple[list[str], list[str]]:
+    """What reads content and what lets it out, among the permissions one user gave. A mailbox rule lets out only mail."""
+    names = sorted(scopes)
+    mail = any(map(_READS_MAIL.fullmatch, names))
+    return list(filter(_reads, names)), [s for s in names if _sends(s) or mail and _MAIL_RULE.fullmatch(s)]
+
+
+# https://techcommunity.microsoft.com/blog/exchange/exchange-online-ews-your-time-is-almost-up/4492361
+# https://learn.microsoft.com/exchange/clients-and-mobile-in-exchange-online/deprecation-of-ews-exchange-online
+_EWS_ENDS = (" (Microsoft has been turning off Exchange Web Services in Exchange Online since October 2026, for good on April 1, 2027: "
+             "this path is open only while they still work in the organization)")
+
+
+def _way_out(held: Iterable[frozenset[str]]) -> str:
+    """One path to tell, with two permissions of the same user: by a permission that sends by itself when there is one, and through
+    Exchange Web Services only when there is no other, mailbox rules included."""
+    held = list(held)
+    live = [way for scopes in held if all(way := _read_and_send(s for s in scopes if not _EWS.search(s)))]
+    ways = live or [_read_and_send(scopes) for scopes in held]
+    ends = "" if live else _EWS_ENDS
+    for reads, sends in ways:
+        if out := next(filter(_sends, sends), None):
+            read = next((r for r in reads if r != out), out)
+            return (f"it reads that user's data and sends it out via {out}, which allows both" if read == out else
+                    f"it reads that user's data via {read} and sends it out via {out}") + ends
+    reads, sends = ways[0]
+    return (f"it reads that user's mail via {next(filter(_READS_MAIL.fullmatch, reads))} and gets it out via {sends[0]}, with a rule that "
+            "forwards what the user receives (outside the organization only where its outbound mail policy allows it)")
 
 
 def _api_of(ctx: RuleContext) -> dict[Any, tuple[Any, Any]]:
@@ -1959,6 +2027,7 @@ def _consent_path(
     all_users = test(tenant_scopes)
     scopes = set(tenant_scopes) if all_users else set()
     grants = [g for g in c["all_users"] if carries(g)]
+    held: set[frozenset[str]] = {frozenset(tenant_scopes)} if all_users else set()
     users = []
     some = 0
     for user, user_grants in sorted(c["users"].items()):
@@ -1967,11 +2036,13 @@ def _consent_path(
             users.append(user)
             some += any(map(relevant, effective - tenant_scopes))
             scopes |= effective
+            held.add(frozenset(effective))
             grants += [g for g in user_grants if carries(g)]
     if not all_users and not users:
         return None
     return _ConsentPath(all_users=all_users, users=users, scopes=scopes, grants=grants,
-                        for_all=sorted(filter(relevant, tenant_scopes)), some=some)
+                        for_all=sorted(filter(relevant, tenant_scopes)), some=some,
+                        held=sorted(held, key=sorted))
 
 
 def _admins(ctx: RuleContext, path: _ConsentPath) -> list[dict[str, Any]]:
@@ -2057,12 +2128,13 @@ def _consent_evidence(path: _ConsentPath, **extra: Any) -> dict[str, Any]:
 def agent_delegated_exfiltration_path(ctx: RuleContext) -> list[SecurityFinding]:
     out = []
     for entity in _agents(ctx):
-        path = _consent_path(ctx, entity, lambda s: bool(s & DELEGATED_READ_SCOPES and s & DELEGATED_EGRESS_SCOPES),
-                             (DELEGATED_READ_SCOPES | DELEGATED_EGRESS_SCOPES).__contains__)
+        path = _consent_path(ctx, entity, lambda s: all(_read_and_send(s)), lambda _s: True)
         if not path:
             continue
-        reads = sorted(path.scopes & DELEGATED_READ_SCOPES)
-        egress = sorted(path.scopes & DELEGATED_EGRESS_SCOPES)
+        each = [_read_and_send(scopes) for scopes in path.held]
+        reads, egress = (sorted({s for way in each for s in way[i]}) for i in (0, 1))
+        # again, for the consents that carry one of them: only those are to revoke
+        path = _consent_path(ctx, entity, lambda s: all(_read_and_send(s)), {*reads, *egress}.__contains__) or path
         external = entity.raw_metadata.get("is_external_app") is True
         admins = _admins(ctx, path)
         severity = Severity.HIGH if path.all_users else Severity.MEDIUM
@@ -2077,8 +2149,10 @@ def agent_delegated_exfiltration_path(ctx: RuleContext) -> list[SecurityFinding]
             ),
             attack_path_context=(
                 "Indirect prompt injection: a mail or document with hidden instructions reaches the agent while it "
-                f"acts for a user; it reads that user's data via {reads[0]} and sends it out via {egress[0]}. Each "
+                f"acts for a user; {_way_out(path.held)}. Each "
                 "consenting user is one such path, limited to what that user can access."
+                + (" The app is disabled, so Microsoft issues it no new tokens: the path opens again when someone enables it."
+                   if not entity.is_enabled else "")
                 + (" The app is published by another organization, so the data also passes through a third party."
                    if external else "")
                 + _admin_sentence(admins)

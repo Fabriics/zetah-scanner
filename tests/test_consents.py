@@ -312,3 +312,120 @@ def test_record_aggregates_consents_per_scope(demo):
     app = next(e for e in demo.entities
                if e.display_name == "Helpdesk Assistant" and e.entity_type is EntityType.APP_REGISTRATION)
     assert app.record.delegated_permissions.status is SectionStatus.NOT_APPLICABLE
+
+
+EXO, SPO = "Office 365 Exchange Online", "Office 365 SharePoint Online"
+
+
+def exfiltration(*consents, user="u-1"):
+    grants = [(lambda s, r=resource, c=scope, i=i: grant(s, "Nimbus AI Assistant", c, user=user, resource=r, gid=f"g{i}"))
+              for i, (resource, scope) in enumerate(consents)]
+    return findings(scan_with(*grants), "NHI-AGENT-006").get("Nimbus AI Assistant")
+
+
+@pytest.mark.parametrize("consents,read,send", [
+    ([("Microsoft Graph", "IMAP.AccessAsUser.All SMTP.Send")], ["IMAP.AccessAsUser.All"], ["SMTP.Send"]),
+    ([("Microsoft Graph", "ews.accessasuser.all")], ["ews.accessasuser.all"], ["ews.accessasuser.all"]),  # the whole mailbox, alone
+    ([(EXO, "EAS.AccessAsUser.All")], [f"{EXO} EAS.AccessAsUser.All"], [f"{EXO} EAS.AccessAsUser.All"]),
+    ([(EXO, "Mail.Read"), ("Microsoft Graph", "ChannelMessage.Send")], [f"{EXO} Mail.Read"], ["ChannelMessage.Send"]),
+    ([(SPO, "AllSites.FullControl"), (EXO, "Mail.Send")], [f"{SPO} AllSites.FullControl"], [f"{EXO} Mail.Send"]),
+    ([("Microsoft Graph", "OnlineMeetingTranscript.Read.All Mail.Send.Shared")], ["OnlineMeetingTranscript.Read.All"], ["Mail.Send.Shared"]),
+    ([("Microsoft Graph", "Group-Conversation.ReadWrite.All")], *[["Group-Conversation.ReadWrite.All"]] * 2),
+    ([("Microsoft Graph", "Mail.Read MailboxSettings.ReadWrite")], ["Mail.Read"], ["MailboxSettings.ReadWrite"]),
+    ([("Microsoft Graph", "Group.ReadWrite.All")], *[["Group.ReadWrite.All"]] * 2),
+    ([("Microsoft Graph", "Files.Read Group.ReadWrite.All")], ["Files.Read", "Group.ReadWrite.All"], ["Group.ReadWrite.All"]),
+    ([("Microsoft Graph", "Group.Read.All Mail.Send")], ["Group.Read.All"], ["Mail.Send"]),
+])
+def test_every_way_to_read_and_send_is_told(consents, read, send):
+    f = exfiltration(*consents)
+    assert (f.evidence["read_scopes"], f.evidence["egress_scopes"]) == (read, send)
+    assert f.severity is Severity.MEDIUM and exfiltration(*consents, user=None).severity is Severity.HIGH
+    told = {"MailboxSettings.ReadWrite": f"reads that user's mail via {read[0]} and gets it out via {send[0]}, with a rule"}.get(send[0])
+    both = f"sends it out via {send[0]}, which allows both"
+    assert (told or (both if read == send else f"via {read[0]} and sends it out via {send[0]}")) in f.attack_path_context
+    assert f.remediation_cli.count("--method DELETE") == len(consents)
+
+
+@pytest.mark.parametrize("consents", [
+    [("Microsoft Graph", "IMAP.AccessAsUser.All POP.AccessAsUser.All")],  # they only read
+    [("Microsoft Graph", "Chat.ReadWrite.All")],  # Microsoft: "Does not allow sending messages"
+    [("Microsoft Graph", "Mail.ReadWrite Files.ReadWrite.All Calendars.ReadWrite")],
+    [("Microsoft Graph", "Calendars.Read Contacts.Read User.Read Mail.Send")],  # nothing that opens content
+    [("Microsoft Graph", "Mail.ReadBasic SMTP.Send")],
+    [(SPO, "Mail.Read Mail.Send")],  # not permissions of that API
+    [("Azure Resource Manager", "Mail.Read"), ("Microsoft Graph", "Mail.Send")],
+    [("Microsoft Graph", "Mail.ReadX Mail.Sendx")],
+    [("Microsoft Graph", "Directory.AccessAsUser.All Mail.Send")],
+    # a rule forwards mail, not files or chats
+    *[[("Microsoft Graph", f"{n} MailboxSettings.ReadWrite")] for n in ("Files.Read.All", "Notes.Read", "Chat.Read", "Group.Read.All")],
+])
+def test_reading_without_sending_or_sending_without_reading_is_no_path(consents):
+    snap = build_demo_snapshot(NOW)
+    if not any(sp["displayName"] == "Azure Resource Manager" for sp in snap.service_principals):
+        consents = [("Windows Azure Service Management API" if r == "Azure Resource Manager" else r, c) for r, c in consents]
+    assert exfiltration(*consents) is None
+
+
+def test_a_forwarding_rule_is_not_told_as_sending_mail():
+    """Microsoft on MailboxSettings.ReadWrite: "Does not include permission to send mail". A rule still forwards it."""
+    text = exfiltration(("Microsoft Graph", "Files.Read.All Mail.Read mailboxsettings.readwrite")).attack_path_context
+    assert ("reads that user's mail via Mail.Read and gets it out via mailboxsettings.readwrite, with a rule that forwards what the user "
+            "receives (outside the organization only where its outbound mail policy allows it).") in text
+    both = exfiltration(("Microsoft Graph", "Mail.Read MailboxSettings.ReadWrite SMTP.Send")).attack_path_context
+    assert "sends it out via SMTP.Send." in both
+
+
+def test_two_permissions_are_told_when_there_are_two():
+    text = exfiltration(("Microsoft Graph", "Notes.Read Group.ReadWrite.All")).attack_path_context
+    assert "via Notes.Read and sends it out via Group.ReadWrite.All." in text
+
+
+def test_exchange_web_services_are_told_last_and_as_ending():
+    def told(*scopes):
+        grants = [lambda s, c=c, i=i: grant(s, "Nimbus AI Assistant", c, user=f"u-{i}", gid=f"g{i}") for i, c in enumerate(scopes)]
+        return findings(scan_with(*grants), "NHI-AGENT-006")["Nimbus AI Assistant"].attack_path_context
+    ends = "for good on April 1, 2027"
+    assert ends in told("EWS.AccessAsUser.All") and ends in told("Chat.Read ews.accessasuser.all")
+    for live in (["EWS.AccessAsUser.All Mail.Read Mail.Send"], ["EWS.AccessAsUser.All", "Mail.Read Mail.Send"]):
+        assert "via Mail.Read and sends it out via Mail.Send." in told(*live) and ends not in told(*live)
+    # the other way can be one permission alone, or a mailbox rule: waiting for the end of Exchange Web Services would not close it
+    for both in ("Group.ReadWrite.All", "Chat.ReadWrite", "EAS.AccessAsUser.All"):
+        assert f"sends it out via {both}, which allows both." in told(f"EWS.AccessAsUser.All {both}")
+    rule = "Mail.Read MailboxSettings.ReadWrite"
+    for live in ([f"EWS.AccessAsUser.All {rule}"], ["EWS.AccessAsUser.All", rule]):
+        assert "gets it out via MailboxSettings.ReadWrite, with a rule" in told(*live) and "EWS" not in told(*live)
+    assert ends in told("EWS.AccessAsUser.All Mail.Send") and "News.Read" not in told("News.Read EWS.AccessAsUser.All")
+
+
+def test_a_mailbox_rule_counts_only_with_the_mail():
+    f = exfiltration(("Microsoft Graph", "Files.Read.All Mail.Send"), ("Microsoft Graph", "MailboxSettings.ReadWrite"), user=None)
+    assert f.evidence["egress_scopes"] == ["Mail.Send"] and f.evidence["scopes_for_all_users"] == ["Files.Read.All", "Mail.Send"]
+    assert f.evidence["grant_ids"] == ["g0"] and f.remediation_cli.count("--method DELETE") == 1
+
+
+def test_the_path_told_is_one_that_a_single_user_opened():
+    a = lambda s: grant(s, "Nimbus AI Assistant", "Chat.Read Mail.Send", user="u-1", gid="a")  # noqa: E731
+    b = lambda s: grant(s, "Nimbus AI Assistant", "Files.Read ChannelMessage.Send", user="u-2", gid="b")  # noqa: E731
+    f = findings(scan_with(a, b), "NHI-AGENT-006")["Nimbus AI Assistant"]
+    assert f.evidence["read_scopes"] == ["Chat.Read", "Files.Read"] and f.evidence["egress_scopes"] == ["ChannelMessage.Send", "Mail.Send"]
+    assert any(f"via {r} and sends it out via {e}." in f.attack_path_context for r, e in (("Chat.Read", "Mail.Send"), ("Files.Read", "ChannelMessage.Send")))
+
+
+def test_a_disabled_app_has_no_open_path():
+    def off(s):
+        next(x for x in s.service_principals if x["displayName"] == "Nimbus AI Assistant")["accountEnabled"] = False
+        return grant(s, "Nimbus AI Assistant", "Mail.Read Mail.Send")
+    text = findings(scan_with(off), "NHI-AGENT-006")["Nimbus AI Assistant"].attack_path_context
+    assert "The app is disabled, so Microsoft issues it no new tokens" in text
+    assert "disabled" not in exfiltration(("Microsoft Graph", "Mail.Read Mail.Send")).attack_path_context
+
+
+def test_what_006_judges_is_judged_by_008_too():
+    from src.nhi_scanner import rules
+    names = [f"{api}{n}" for api in ("", f"{EXO} ", f"{SPO} ") for n in (
+        *rules.DELEGATED_READ_SCOPES, *rules.DELEGATED_EGRESS_SCOPES, "SMTP.Send", "MailboxSettings.ReadWrite", "EWS.AccessAsUser.All",
+        "EAS.AccessAsUser.All", "full_access_as_user", "Group-Conversation.ReadWrite.All", "AllSites.Read", "MyFiles.Write", "Notes.Read")]
+    names += ["Group.Read.All", "Group.ReadWrite.All"]
+    judged = [n for n in names if rules._reads(n) or rules._sends(n) or "MailboxSettings" in n and "SharePoint" not in n]
+    assert len(judged) > 30 and all(map(rules._opens_data, judged))
+    assert all(rules._reads(n) for n in rules.DELEGATED_READ_SCOPES) and all(rules._sends(n) for n in rules.DELEGATED_EGRESS_SCOPES)

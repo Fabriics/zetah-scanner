@@ -77,7 +77,7 @@ def agent_readiness(payload: ZetahScanPayload) -> AgentReadiness:
     for e in payload.entities:
         if e.entity_type is not EntityType.AI_AGENT:
             continue
-        accountable = True if e.owners else None if e.raw_metadata.get("sponsors_unknown") else False
+        accountable = True if e.owners else None if e.raw_metadata.get("sponsors_unknown") or e.raw_metadata.get("owners_unknown") else False
         rows.append(AgentRow(e, _kind(e), tuple(by_entity.get(e.entity_id, [])), accountable))
     readable = not any(w.startswith(AGENT_ID_UNREADABLE) for w in payload.metadata.collection_warnings)
     return AgentReadiness(tuple(rows), readable)

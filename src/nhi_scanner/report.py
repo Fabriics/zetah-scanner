@@ -114,7 +114,8 @@ def render(payload: ZetahScanPayload, console: Console, tenant_name: str | None 
     for e in entities:
         sevs = per_entity.get(e.entity_id, [])
         worst = max(sevs, key=lambda s: s.rank) if sevs else None
-        owners = "[bold red]ORPHANED[/]" if e.is_orphaned else (escape(", ".join(e.owners)) or "[dim]n/a (by design)[/]")
+        none = "not read" if e.raw_metadata.get("sponsors_unknown") is True or e.raw_metadata.get("owners_unknown") is True else "n/a (by design)"
+        owners = "[bold red]ORPHANED[/]" if e.is_orphaned else (escape(", ".join(e.owners)) or f"[dim]{none}[/]")
         no_local_sp = e.entity_type is EntityType.APP_REGISTRATION and not e.raw_metadata.get("service_principal_id")
         ent.add_row(
             escape(e.display_name) + ("" if e.is_enabled else " [dim](disabled)[/]"),

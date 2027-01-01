@@ -9,6 +9,7 @@ from azure.core.exceptions import ClientAuthenticationError
 from pypdf import PdfReader
 from rich.console import Console
 
+from src.nhi_scanner import intake
 from src.nhi_scanner.cli import main
 from src.nhi_scanner.commands import is_safe_live
 from src.nhi_scanner.demo import build_demo_snapshot
@@ -17,7 +18,7 @@ from src.nhi_scanner.models import EntityType, FindingCategory, SectionStatus
 from src.nhi_scanner.pdf_report import CATEGORY_RECOMMENDATION, CODE_CHARS, _access_lines, _command_lines, _Report, write_pdf_report
 from src.nhi_scanner.report import render
 from src.nhi_scanner.rules import RULES, RuleConfig
-from src.nhi_scanner.snapshot import _PARTIAL_WARNINGS, AGENT_ID_UNREADABLE, OTHER_TENANTS, SIGN_INS_NAMELESS, SIGN_INS_UNUSABLE
+from src.nhi_scanner.snapshot import _PARTIAL_WARNINGS, AGENT_ID_UNREADABLE, OTHER_TENANTS, SIGN_INS_NAMELESS, SIGN_INS_UNUSABLE, UNUSABLE
 from src.nhi_scanner.vendors import summary_line, vendor_view
 
 NOW = datetime(2026, 10, 26, 12, 0, tzinfo=timezone.utc)
@@ -728,6 +729,8 @@ def test_the_warnings_the_report_looks_for_are_the_ones_the_scanner_writes():
     engine = Path("src/nhi_scanner/engine.py").read_text(encoding="utf-8")
     named = {AGENT_ID_UNREADABLE: "{AGENT_ID_UNREADABLE}" in source, SIGN_INS_NAMELESS: "{SIGN_INS_NAMELESS}" in source,
              SIGN_INS_UNUSABLE: "{SIGN_INS_UNUSABLE}" in engine}
+    named |= {f"{UNUSABLE} {table.name}": True for table in intake.TABLES}  # the intake writes them all in one place
+    assert {f"{UNUSABLE} {table.name}": table.read for table in intake.TABLES}.items() <= _PARTIAL_WARNINGS.items()
     for start in _PARTIAL_WARNINGS:
         assert start in source or named.get(start)
 
