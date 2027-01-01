@@ -291,7 +291,8 @@ def credential_report(rows: Iterable[dict[str, Any]], now: datetime, sp_of_app: 
     unusable = 0
     for row in rows:
         activity = row.get("signInActivity")
-        raw = activity.get("lastSignInDateTime") if isinstance(activity, dict) else None
+        # one that cannot be read is not "no use": it goes on without a date that can be right, and is counted
+        raw = None if activity is None else activity.get("lastSignInDateTime") if isinstance(activity, dict) else "not a date"
         if raw in (None, ""):
             continue  # Entra lists the credential and reports no use of it
         at = parse_graph_datetime(raw)

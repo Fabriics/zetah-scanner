@@ -18,6 +18,7 @@ from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Optional
 
 from .commands import SIGN_IN_SCOPES, quiet, safe_remediation
+from .intake import subject_lost
 from .inventory import Inventory
 from .owasp import order as owasp_order
 from .vendors import is_third_party
@@ -871,6 +872,17 @@ def github_subject_risk(subject: Optional[str]) -> Optional[tuple[Severity, str]
     return Severity.MEDIUM, "uncommon subject: check which workflows it admits"
 
 
+def github_trust_risk(f: dict[str, Any]) -> Optional[tuple[Severity, str]]:
+    """The same of a whole credential: one whose subject was lost is not said to be flexible."""
+    if subject_lost(f):
+        return Severity.HIGH, "the subject of the credential could not be read, so the repositories and branches it admits are unknown"
+    return github_subject_risk(f.get("subject"))
+
+
+def trust_subject(f: dict[str, Any]) -> str:
+    return f.get("subject") or ("(not read)" if subject_lost(f) else "(flexible)")
+
+
 def _federation_targets(ctx: RuleContext) -> list[tuple[NHIEntity, list[dict[str, Any]], Optional[str], Optional[str]]]:
     """(entity holding the credentials, credentials, service principal id that acts, app id for app registrations)."""
     out = []
@@ -912,6 +924,9 @@ def _federation_fix(app_id: Optional[str], f: dict[str, Any]) -> str:
     better = "repo:<ORG>/<REPO>:environment:production"
     # an update keeps what it does not name: with another enterprise in the issuer, the new subject would be theirs to match
     issuer = _canonical_issuer(f["issuer"]) if _names_an_enterprise(f) else None
+    if subject_lost(f):
+        look = f"# The subject of '{_name(f.get('name'), 'this credential')}' could not be read: look at it in the portal before you change it"
+        return f"{look}\n{_federation_fix(app_id, {**f, 'subject': '(not read)'})}"
     if app_id and not f.get("subject"):
         # a flexible credential has no subject to change: replace it with one bound to a single subject
         params = json.dumps({"name": f"{_name(f.get('name'), 'github')}-bound", "issuer": _canonical_issuer(f["issuer"]), "subject": better,
@@ -961,7 +976,7 @@ def loose_github_federation(ctx: RuleContext) -> list[SecurityFinding]:
             if imitates_github(f.get("issuer")):
                 fakes.append((f, Severity.HIGH, imitation_text(f["issuer"])))
             elif is_github_issuer(f.get("issuer")):
-                risk = github_subject_risk(f.get("subject"))
+                risk = github_trust_risk(f)
                 if risk:
                     doubt = ("" if github_issuer_as_written(f["issuer"]) else "; the issuer is not written as GitHub writes "
                              "it, so Entra may refuse the token")
@@ -973,7 +988,7 @@ def loose_github_federation(ctx: RuleContext) -> list[SecurityFinding]:
         privileged = sp_id in ctx.privileged_sp_ids
         if privileged:
             severity = _ESCALATE.get(severity, severity)
-        lines = [f"{f.get('subject') or '(flexible)'}: {why}" for f, _, why in risky]
+        lines = [f"{trust_subject(f)}: {why}" for f, _, why in risky]
         title, trusts, context, fix = [], [], [], []
         if fakes:
             title.append(f"{len(fakes)} trust(s) imitate GitHub Actions with another issuer")

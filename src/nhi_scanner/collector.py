@@ -557,7 +557,7 @@ def _sign_ins(rows: Iterable[dict[str, Any]], warnings: list[str]) -> tuple[dict
     nameless = 0
     for row in rows:
         app_id = row.get("appId")
-        if not isinstance(app_id, str) or not app_id:
+        if not isinstance(app_id, str) or not app_id.strip():
             nameless += 1
             continue
         by_kind = [d for k in _SIGN_IN_KINDS for d in _date_in(row, k)]
@@ -770,7 +770,7 @@ def collect(
             )
 
     progress("Who created each identity, and who consented to it")
-    audit_events = _read_audit_log(graph, {o["id"] for o in (*apps, *sps)}, warnings)
+    audit_events, audit_lost = _read_audit_log(graph, {o["id"] for o in (*apps, *sps)}, warnings)
     if audit_events is not None:
         read_at[SRC_AUDIT_LOG] = _now()
 
@@ -852,6 +852,7 @@ def collect(
         credential_report=credential_report,
         sign_in_log=sign_in_log,
         audit_events=audit_events,
+        audit_lost=audit_lost,
         azure_role_assignments=azure,
         partial_reads=partial_reads,
         warnings=warnings,
@@ -979,10 +980,21 @@ def _read_assignments(graph: _Http, sps: list[dict[str, Any]], warnings: list[st
     return out or None
 
 
-def _read_audit_log(graph: _Http, ids: set[str], warnings: list[str]) -> Optional[list[dict[str, Any]]]:
+def _unplaced(event: dict[str, Any], activity: str, kind: str) -> bool:
+    """Whether an event the log returned for ``activity`` may be about one of our identities, and does not say so. One that failed
+    made nothing. Of a timeout, or of a result Microsoft has not documented yet, nobody knows."""
+    result, name, targets = event.get("result"), event.get("activityDisplayName"), event.get("targetResources")
+    if result == "failure" or isinstance(name, str) and name.strip() and name.strip().casefold() != activity.casefold():
+        return False  # it says that it is something else: the filter did not hold
+    return result != "success" or name != activity or not any(
+        isinstance(t, dict) and t.get("type") == kind and isinstance(t.get("id"), str) and t["id"].strip()
+        for t in (targets if isinstance(targets, list) else []))
+
+
+def _read_audit_log(graph: _Http, ids: set[str], warnings: list[str]) -> tuple[Optional[list[dict[str, Any]]], int]:
     """The successful events of the Entra audit log that say who created one of the objects with these ids, or consented to
-    it. All or nothing: with one activity missing, "nobody consented" could not be told from "not read". Addresses and
-    everything else the log knows about people are dropped here."""
+    it, and how many events cannot be placed. All or nothing: with one activity missing, "nobody consented" could not be told
+    from "not read". Addresses and everything else the log knows about people are dropped here."""
     def of(value: Any, *keys: str) -> dict[str, Any]:
         return {k: value.get(k) for k in keys} if isinstance(value, dict) else {}
 
@@ -990,10 +1002,12 @@ def _read_audit_log(graph: _Http, ids: set[str], warnings: list[str]) -> Optiona
         return value[key] if isinstance(value.get(key), list) else []
 
     found = []
+    lost = 0
     try:
         with graph.optional():
             for activity, (_, kind) in AUDIT_ACTIVITIES.items():
                 for e in graph.paged_large("/v1.0/auditLogs/directoryAudits", {"$filter": f"activityDisplayName eq '{activity}'"}):
+                    lost += _unplaced(e, activity, kind)
                     targets = [{**of(t, "id", "type"),
                                 "modifiedProperties": [of(m, "displayName", "newValue") for m in listed(t, "modifiedProperties")
                                                        if isinstance(m, dict) and m.get("displayName") == ADMIN_CONSENT]}
@@ -1006,8 +1020,11 @@ def _read_audit_log(graph: _Http, ids: set[str], warnings: list[str]) -> Optiona
                                                       "app": of(who.get("app"), "servicePrincipalId", "displayName", "servicePrincipalName", "appId")}})
     except CollectionError as exc:
         warnings.append("Who created each identity and who consented to it not read" + _why([exc], "AuditLog.Read.All"))
-        return None
-    return found
+        return None, 0
+    if lost:
+        warnings.append(f"Who created each identity and who consented to it not read from {lost} event(s) of the audit log: they do not say, in a "
+                        "form that can be used, what happened, whether it succeeded or to what.")
+    return found, lost
 
 
 def _read_credential_use(

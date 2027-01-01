@@ -242,7 +242,8 @@ class FederatedCredential(_Contract):
     id: Optional[str] = None
     name: Optional[str] = None
     issuer: NonEmptyStr
-    # None for a flexible credential, whose matching expression Microsoft Graph v1.0 does not return
+    # None for a flexible credential, whose matching expression Microsoft Graph v1.0 does not return, and for a subject that could not
+    # be read: the scan then has a warning
     subject: Optional[str] = None
     audiences: list[str] = Field(default_factory=list)
     held_on: Annotated[str, StringConstraints(pattern=r"^(application|managed_identity)$")]

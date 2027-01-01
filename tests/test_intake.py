@@ -477,7 +477,6 @@ def test_a_name_of_spaces_is_no_name_and_does_not_make_the_scan_partial():
     *(("service_principals", "Application", {"alternativeNames": v}) for v in ([""], [" "], [], None)),
     *(("service_principals", "Application", {"displayName": v, "preferredSingleSignOnMode": v}) for v in ("", " ", None)),
     ("service_principals", "Application", {"verifiedPublisher": {"displayName": " "}}),
-    ("service_principals", "ManagedIdentity", {"alternativeNames": [" ", "isExplicit=False"]}),
     *(("applications", None, {"displayName": v, "publisherDomain": v, "notes": v}) for v in ("", " ", None)),
     ("delegated_permission_grants", None, {"scope": " "}),
     ("app_federated_credentials", None, {"name": " "}),

@@ -101,6 +101,12 @@ stop the whole scan with an error, or make findings disappear without a word. Th
 - "it may hold more" stands on the record of the identity that lost an owner or a secret, not on all of them, and a role or a permission
   whose name alone was lost shows its id: no list is incomplete for that
 - where Azure answers without the settings of an AI account, its keys and its networks are "not read", not open
+- a few losses left no word, and now they do: a credential or a trust without its id, a trust with an empty subject, a consent that does
+  not say for whom it is, an app registration without the list of its owners, an Entra role without a name or a scope, a managed identity
+  with an empty name among its own, a sign-in of an app named with spaces alone, and a last use that cannot be read
+- a GitHub trust whose subject was lost is no longer called flexible: the finding, its command and the attack chain say that it was not read
+- a warning says how many events of the audit log do not tell what happened, whether it succeeded or to what. The audit trail of each
+  identity repeats it: "nobody created it" is then not proven
 
 **GitHub trusts.**
 - `NHI-SEC-006` took any issuer that starts like GitHub's for GitHub. An address that only imitates it
