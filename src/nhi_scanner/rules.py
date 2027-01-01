@@ -58,7 +58,7 @@ HIGH_IMPACT_GRAPH_PERMISSIONS: dict[str, str] = {
     "Sites.ReadWrite.All": "read and write every SharePoint site",
     "Sites.Read.All": "read every SharePoint site",
     "Chat.Read.All": "read every Teams chat",
-    "Chat.ReadWrite.All": "read and post in every Teams chat",
+    "Chat.ReadWrite.All": "read and modify every Teams chat",
     "ChannelMessage.Read.All": "read every Teams channel message",
     "User.ReadWrite.All": "modify any user profile and properties",
     "Group.ReadWrite.All": "change membership of any non-role-assignable group",
@@ -93,14 +93,19 @@ _WRITE_MARKERS = ("ReadWrite", "Send", "FullControl", "Manage", "full_access")
 # Agent "excessive agency": permissions that let an agent act, not just read.
 AGENT_ACTION_PERMISSIONS = {
     "Mail.Send", "Mail.ReadWrite", "Files.ReadWrite.All", "Sites.ReadWrite.All", "Sites.FullControl.All",
-    "Chat.ReadWrite.All", "ChannelMessage.Send", "User.ReadWrite.All", "Group.ReadWrite.All",
+    "Chat.ReadWrite.All", "User.ReadWrite.All", "Group.ReadWrite.All",
     "Calendars.ReadWrite", "Contacts.ReadWrite", "Notes.ReadWrite.All",
 } | set(TIER0_GRAPH_PERMISSIONS)
 AGENT_BROAD_READ_PERMISSIONS = {
     "Mail.Read", "Mail.ReadWrite", "Files.Read.All", "Files.ReadWrite.All", "Sites.Read.All",
     "Sites.ReadWrite.All", "Sites.FullControl.All", "Chat.Read.All", "Chat.ReadWrite.All", "ChannelMessage.Read.All",
 }
-AGENT_EGRESS_PERMISSIONS = {"Mail.Send", "Chat.ReadWrite.All", "ChannelMessage.Send"} | set(TIER0_GRAPH_PERMISSIONS)
+# For a message in Teams, Microsoft's tables list one application permission valid across the tenant, Teamwork.Migrate.All, and no
+# higher one: not Chat.ReadWrite.All. ChannelMessage.Send exists only as a delegated permission. Not judged yet: Teamwork.Migrate.All,
+# the permissions given inside one chat or team, and what Chat.ReadWrite.All can do besides, such as adding an outside person to a chat.
+# https://learn.microsoft.com/en-us/graph/api/chat-post-messages
+APP_SEND_PERMISSIONS = frozenset({"Mail.Send"})
+AGENT_EGRESS_PERMISSIONS = APP_SEND_PERMISSIONS | set(TIER0_GRAPH_PERMISSIONS)
 
 # Built-in directory roles by templateId -> (name, severity).
 PRIVILEGED_DIRECTORY_ROLES: dict[str, tuple[str, Severity]] = {
@@ -1778,7 +1783,8 @@ def agent_excessive_agency(ctx: RuleContext) -> list[SecurityFinding]:
             ),
             attack_path_context=(
                 "OWASP LLM06 Excessive Agency: a single injected instruction in content the agent processes can "
-                "make it send mail, overwrite files or change directory objects with its own tenant-wide rights."
+                "make it use its own tenant-wide rights. It "
+                + "; it ".join(TIER0_GRAPH_PERMISSIONS.get(p) or f"can {HIGH_IMPACT_GRAPH_PERMISSIONS[p]}" for p in acting) + "."
             ),
             remediation_cli=_revoke_app_roles(
                 entity.entity_id, [p for p in ctx.graph_perms.get(entity.entity_id, []) if p["permission"] in acting]
@@ -1816,6 +1822,8 @@ def agent_exfiltration_path(ctx: RuleContext) -> list[SecurityFinding]:
                 "Indirect prompt injection: an attacker emails or shares a document containing instructions; the "
                 f"agent reads it, collects data via {reads[0]} and exfiltrates it via {egress[0]} — no credential "
                 "theft required."
+                + (" An application access policy in Exchange can limit which mailboxes it reaches: this scan does not read it."
+                   if any(p.startswith("Mail.") for p in (*reads, *egress)) else "")
             ),
             remediation_cli=_revoke_app_roles(
                 entity.entity_id, [p for p in ctx.graph_perms.get(entity.entity_id, []) if p["permission"] in egress]

@@ -121,7 +121,7 @@ affected rules are skipped, never guessed.
 | NHI-RBAC-002 | Contributor at subscription or management-group scope | NHI5 |
 | NHI-AGENT-001 | AI agent with no owner and no sponsor | NHI1 |
 | NHI-AGENT-002 | AI agent with tenant-wide permissions to act (send, write, change) | NHI5, ASI03 |
-| NHI-AGENT-003 | AI agent that can read data and send it out: an exfiltration path | NHI5, ASI02 |
+| NHI-AGENT-003 | AI agent whose Microsoft Graph application permissions let it read data and send it out, by mail or with a permission that allows tenant takeover: an exfiltration path. Other ways out are not counted yet: see Limitations | NHI5, ASI02 |
 | NHI-AGENT-004 | AI agent authenticating with static client secrets | NHI2, ASI03 |
 | NHI-AGENT-005 | multi-tenant AI agent app | NHI9, ASI04 |
 | NHI-AGENT-006 | AI client whose delegated consents let it read users' mail, files, chats, notes or meetings and send them out: by mail, in Teams, to a group conversation, with Exchange Web Services or ActiveSync, or, for mail, with a mailbox rule that forwards. Sharing a file, inviting someone to an event and `Chat.ReadWrite.All`, which Microsoft says cannot send, are not counted as sending | NHI5, ASI01, ASI02 |
@@ -209,6 +209,12 @@ what the section does not cover yet. The record is new in contract version 2
 - Application permissions are evaluated on Microsoft Graph for every identity, and on Exchange Online and
   SharePoint Online for third-party apps (NHI-PERM-004) and as the end of an attack chain. Permissions on
   other APIs are not read yet.
+- NHI-AGENT-003 counts `Mail.Send` and the permissions that allow tenant takeover as ways to send data out. It does not count
+  sharing a file, inviting someone to an event, forwarding the post of a group, a mailbox rule that forwards, mail sent through
+  Exchange Online's own API, adding an outside person to a chat with `Chat.ReadWrite.All`, or `Teamwork.Migrate.All`, which can post
+  to any chat or channel as anyone. An agent with one of these may have a way out that the report does not tell.
+- Permissions given to an app inside one chat, team or site (resource-specific consent, `Sites.Selected`), and the ones given only in Exchange, are not
+  read. Nor are the application access policies of Exchange, which can limit the mailboxes an application reaches.
 - Entra roles held through role-assignable groups, Azure roles held through groups, and custom Azure
   roles equivalent to Owner or Contributor are not evaluated yet.
 - Delegated permissions are read as consents. They act within each signed-in user's own access, which is
